@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Ultra-lightweight headless CLI and stdio MCP server for AutoCAD DWG/DXF inspection, querying, editing, and generation"
 license = "MIT"
+repository = "https://github.com/zerolovescandy/cadx"
 readme = "README.md"
 keywords = ["autocad", "dwg", "dxf", "cad", "mcp"]
 categories = ["command-line-utilities", "graphics"]
