@@ -153,6 +153,7 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
                 show_grid: false,
                 show_labels: req.show_labels,
                 include_hidden: req.include_hidden,
+                monochrome: req.monochrome,
             },
         )?;
         let png_bytes = render_png_from_svg(&render_res.svg)?;

@@ -595,6 +595,7 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "show_grid": { "type": "boolean", "default": true },
                     "show_labels": { "type": "boolean", "default": true },
                     "include_hidden": { "type": "boolean", "default": false },
+                    "monochrome": { "type": "boolean", "default": false },
                     "strict": { "type": "boolean", "default": false }
                 }
             }),

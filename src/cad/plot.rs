@@ -437,6 +437,10 @@ impl Mat2D {
         ]
     }
 
+    fn scale_factor(&self) -> f64 {
+        ((self.a.hypot(self.b) + self.c.hypot(self.d)) * 0.5).max(1e-9)
+    }
+
     fn then(&self, inner: &Self) -> Self {
         Self {
             a: self.a * inner.a + self.c * inner.b,
@@ -477,6 +481,8 @@ struct PdfViewport {
     plotted_min_mm: [f64; 2],
     plotted_max_mm: [f64; 2],
     has_plotted: bool,
+    tracking: bool,
+    clip_mm: Option<[f64; 4]>,
 }
 
 impl PdfViewport {
@@ -509,18 +515,43 @@ impl PdfViewport {
             plotted_min_mm: [f64::INFINITY, f64::INFINITY],
             plotted_max_mm: [f64::NEG_INFINITY, f64::NEG_INFINITY],
             has_plotted: false,
+            tracking: true,
+            clip_mm: None,
+        }
+    }
+
+    fn paper_1_to_1(page_w_mm: f64, page_h_mm: f64) -> Self {
+        Self {
+            min_x: 0.0,
+            min_y: 0.0,
+            offset_x_mm: 0.0,
+            offset_y_mm: 0.0,
+            scale_mm_per_unit: 1.0,
+            page_w_mm,
+            page_h_mm,
+            plotted_min_mm: [f64::INFINITY, f64::INFINITY],
+            plotted_max_mm: [f64::NEG_INFINITY, f64::NEG_INFINITY],
+            has_plotted: false,
+            tracking: true,
+            clip_mm: None,
         }
     }
 
     fn map_pt(&mut self, world: [f64; 2]) -> [f32; 2] {
         let xmm = self.offset_x_mm + (world[0] - self.min_x) * self.scale_mm_per_unit;
         let ymm = self.offset_y_mm + (world[1] - self.min_y) * self.scale_mm_per_unit;
-        if xmm.is_finite() && ymm.is_finite() {
+        if self.tracking && xmm.is_finite() && ymm.is_finite() {
+            let (tx, ty) = match self.clip_mm {
+                Some([cmin_x, cmin_y, cmax_x, cmax_y]) => {
+                    (xmm.clamp(cmin_x, cmax_x), ymm.clamp(cmin_y, cmax_y))
+                }
+                None => (xmm, ymm),
+            };
             self.has_plotted = true;
-            self.plotted_min_mm[0] = self.plotted_min_mm[0].min(xmm);
-            self.plotted_min_mm[1] = self.plotted_min_mm[1].min(ymm);
-            self.plotted_max_mm[0] = self.plotted_max_mm[0].max(xmm);
-            self.plotted_max_mm[1] = self.plotted_max_mm[1].max(ymm);
+            self.plotted_min_mm[0] = self.plotted_min_mm[0].min(tx);
+            self.plotted_min_mm[1] = self.plotted_min_mm[1].min(ty);
+            self.plotted_max_mm[0] = self.plotted_max_mm[0].max(tx);
+            self.plotted_max_mm[1] = self.plotted_max_mm[1].max(ty);
         }
         [(xmm * MM_TO_PT) as f32, (ymm * MM_TO_PT) as f32]
     }
@@ -587,6 +618,10 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
             continue;
         }
         if !matches_filter(doc, ent, &opts.filter) {
+            continue;
+        }
+        // Root Paper Space viewport (id == 1) is never drawn and often carries arbitrary default extents.
+        if matches!(ent, EntityType::Viewport(v) if v.id == 1) {
             continue;
         }
         let eb = entity_bounds(doc, ent);
@@ -703,9 +738,25 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         });
     };
 
+    let has_sheet_frame = selected
+        .iter()
+        .any(|e| effective_entity_layer(e, None).eq_ignore_ascii_case("PRANCHA-MARGEM"));
+    let is_paper_sheet = matches!(opts.space, SpaceSelector::Paper | SpaceSelector::Layout(_))
+        && has_sheet_frame
+        && bounds.min[0] >= -2.0
+        && bounds.min[1] >= -2.0
+        && bounds.max[0] <= page_w_mm + 2.0
+        && bounds.max[1] <= page_h_mm + 2.0
+        && (bounds.max[0] - bounds.min[0]) >= page_w_mm * 0.50
+        && (bounds.max[1] - bounds.min[1]) >= page_h_mm * 0.50;
+
     let frame_avail_w = (page_w_mm - margins.left - margins.right).max(1.0);
     let frame_avail_h = (page_h_mm - margins.top - margins.bottom).max(1.0);
-    let legend_strip = if opts.show_legend && !legend_items.is_empty() && frame_avail_w >= 140.0 {
+    let legend_strip = if !is_paper_sheet
+        && opts.show_legend
+        && !legend_items.is_empty()
+        && frame_avail_w >= 140.0
+    {
         let lw = (frame_avail_w * 0.22).clamp(44.0, 95.0);
         let gap = 4.0;
         Some((page_w_mm - margins.right - lw, lw, gap))
@@ -713,25 +764,37 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         None
     };
 
-    let draw_left_mm = margins.left;
-    let draw_bottom_mm = margins.bottom;
-    let draw_top_mm = page_h_mm - margins.top;
-    let draw_right_mm = match legend_strip {
-        Some((lx, _, gap)) => lx - gap,
-        None => page_w_mm - margins.right,
+    let draw_left_mm = if is_paper_sheet { 0.0 } else { margins.left };
+    let draw_bottom_mm = if is_paper_sheet { 0.0 } else { margins.bottom };
+    let draw_top_mm = if is_paper_sheet {
+        page_h_mm
+    } else {
+        page_h_mm - margins.top
+    };
+    let draw_right_mm = if is_paper_sheet {
+        page_w_mm
+    } else {
+        match legend_strip {
+            Some((lx, _, gap)) => lx - gap,
+            None => page_w_mm - margins.right,
+        }
     };
 
-    let mut vp = PdfViewport::new(
-        &bounds,
-        page_w_mm,
-        page_h_mm,
-        draw_left_mm,
-        draw_right_mm,
-        draw_bottom_mm,
-        draw_top_mm,
-    );
+    let mut vp = if is_paper_sheet {
+        PdfViewport::paper_1_to_1(page_w_mm, page_h_mm)
+    } else {
+        PdfViewport::new(
+            &bounds,
+            page_w_mm,
+            page_h_mm,
+            draw_left_mm,
+            draw_right_mm,
+            draw_bottom_mm,
+            draw_top_mm,
+        )
+    };
 
-    // Clip all CAD entities strictly inside the drawing box (excluding margin + legend strip).
+    // Clip all CAD entities strictly inside the drawing box (or full page for 1:1 Paper Space sheets).
     let box_x0 = (draw_left_mm * MM_TO_PT) as f32;
     let box_y0 = (draw_bottom_mm * MM_TO_PT) as f32;
     let box_w = ((draw_right_mm - draw_left_mm) * MM_TO_PT) as f32;
@@ -747,6 +810,10 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
     let mut rendered = 0usize;
     let mut visited = HashSet::new();
     for ent in &selected {
+        let untrack_cut_border = is_paper_sheet && is_paper_cut_border(doc, ent, page_w_mm, page_h_mm);
+        if untrack_cut_border {
+            vp.tracking = false;
+        }
         rendered += plot_entity(
             doc,
             ent,
@@ -762,6 +829,9 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
             &mut alphas,
             &mut content,
         );
+        if untrack_cut_border {
+            vp.tracking = true;
+        }
     }
     content.restore_state();
 
@@ -776,7 +846,7 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         );
     }
 
-    if opts.show_frame {
+    if opts.show_frame && !is_paper_sheet {
         let unit = unit_from_code(doc.header.insertion_units).symbol;
         let title_prefix = opts
             .title
@@ -821,6 +891,30 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         bounds: Some(bounds),
         legend: legend_public,
     })
+}
+
+fn is_paper_cut_border(
+    doc: &CadDocument,
+    entity: &EntityType,
+    page_w_mm: f64,
+    page_h_mm: f64,
+) -> bool {
+    let EntityType::LwPolyline(poly) = entity else {
+        return false;
+    };
+    if !poly.is_closed || poly.vertices.len() < 4 {
+        return false;
+    }
+    if !effective_entity_layer(entity, None).eq_ignore_ascii_case("PRANCHA-MARGEM") {
+        return false;
+    }
+    let Some(b) = entity_bounds(doc, entity) else {
+        return false;
+    };
+    (b.min[0]).abs() <= 1.0
+        && (b.min[1]).abs() <= 1.0
+        && (b.max[0] - page_w_mm).abs() <= 1.0
+        && (b.max[1] - page_h_mm).abs() <= 1.0
 }
 
 struct LegendBuildItem {
@@ -1095,12 +1189,12 @@ fn plot_entity(
     }
 
     let rgb = if monochrome {
-        [0.07, 0.08, 0.10]
+        resolve_monochrome_rgb(doc, entity, parent_layer)
     } else {
         resolve_entity_rgb(doc, entity, parent_layer, parent_rgb)
     };
-    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.18);
-    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.45, 3.0);
+    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.13);
+    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.35, 3.0);
     let opacity = effective_opacity(doc, entity, parent_layer);
     let lt = effective_linetype(doc, entity, parent_layer);
     let dash_pt = linetype_dash_pt(lt);
@@ -1293,7 +1387,8 @@ fn plot_entity(
         }
         EntityType::Text(t) if show_labels => {
             let p = vp.map_pt(xform.apply(t.insertion_point.x, t.insertion_point.y));
-            let font_pt = ((t.height * vp.scale_mm_per_unit * MM_TO_PT) as f32).clamp(5.0, 26.0);
+            let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
+            let font_pt = ((t.height * eff_scale * MM_TO_PT) as f32).clamp(4.0, 48.0);
             let rot = t.rotation;
             draw_text_pdf(
                 content,
@@ -1310,9 +1405,27 @@ fn plot_entity(
         }
         EntityType::MText(m) if show_labels => {
             let p = vp.map_pt(xform.apply(m.insertion_point.x, m.insertion_point.y));
-            let font_pt = ((m.height * vp.scale_mm_per_unit * MM_TO_PT) as f32).clamp(5.5, 26.0);
+            let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
             let clean = strip_mtext_formatting(&m.value);
             let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
+            if lines.is_empty() {
+                return 0;
+            }
+            let mut font_pt = ((m.height * eff_scale * MM_TO_PT) as f32).clamp(4.0, 48.0);
+            let mut max_line_w = lines
+                .iter()
+                .map(|l| helvetica_text_width_pt(l, font_pt))
+                .fold(0.0_f32, f32::max);
+            if m.rectangle_width > 0.0 {
+                let max_w_pt = (m.rectangle_width * eff_scale * MM_TO_PT) as f32;
+                if max_line_w > max_w_pt && max_line_w > 1.0 {
+                    font_pt = (font_pt * (max_w_pt / max_line_w)).max(3.5);
+                    max_line_w = lines
+                        .iter()
+                        .map(|l| helvetica_text_width_pt(l, font_pt))
+                        .fold(0.0_f32, f32::max);
+                }
+            }
             let mask_rgb = match m.background_color {
                 Color::Rgb { r, g, b } => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
                 _ => [1.0, 1.0, 1.0],
@@ -1322,8 +1435,7 @@ fn plot_entity(
             let n_lines = lines.len().max(1) as f32;
             let rot = (m.rotation).clamp(-2.0 * PI, 2.0 * PI);
 
-            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-            let block_w = max_chars * font_pt * 0.56 + 6.0;
+            let block_w = max_line_w + 6.0;
             let block_h = n_lines * line_h + 4.0;
 
             let dx_block = match m.attachment_point {
@@ -1355,7 +1467,7 @@ fn plot_entity(
 
             for (idx, line) in lines.iter().enumerate() {
                 let y_line = p[1] + dy_block + block_h - 3.0 - ((idx as f32) + 0.85) * line_h;
-                let line_w = (line.chars().count() as f32) * font_pt * 0.54;
+                let line_w = helvetica_text_width_pt(line, font_pt);
                 let x_line = match m.attachment_point {
                     AttachmentPoint::TopCenter
                     | AttachmentPoint::MiddleCenter
@@ -1380,7 +1492,11 @@ fn plot_entity(
             1
         }
         EntityType::Dimension(dim) => {
-            plot_dimension_pdf(dim, xform, vp, rgb, show_labels, alphas, content);
+            let unit_to_m = unit_from_code(doc.header.insertion_units)
+                .to_meters
+                .unwrap_or(1.0)
+                .max(1e-6);
+            plot_dimension_pdf(dim, xform, vp, unit_to_m, rgb, show_labels, alphas, content);
             1
         }
         EntityType::Point(pt) => {
@@ -1475,7 +1591,7 @@ fn plot_entity(
             let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
             let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
 
-            apply_stroke_style(content, alphas, rgb, 0.55, opacity, dash_pt);
+            apply_stroke_style(content, alphas, rgb, lw_pt.min(0.40), opacity, dash_pt);
             content.rect(rx, ry, rw, rh);
             content.stroke();
             content.restore_state();
@@ -1498,6 +1614,14 @@ fn plot_entity(
             content.clip_nonzero();
             content.end_path();
 
+            let prev_clip = vp.clip_mm;
+            vp.clip_mm = Some([
+                (rx as f64) / MM_TO_PT,
+                (ry as f64) / MM_TO_PT,
+                ((rx + rw) as f64) / MM_TO_PT,
+                ((ry + rh) as f64) / MM_TO_PT,
+            ]);
+
             let mut count = 0usize;
             for model_ent in doc.model_space_entities() {
                 count += plot_entity(
@@ -1516,6 +1640,7 @@ fn plot_entity(
                     content,
                 );
             }
+            vp.clip_mm = prev_clip;
             content.restore_state();
             count.max(1)
         }
@@ -1715,52 +1840,299 @@ fn plot_hatch_pdf(
     }
 }
 
+fn dim_endpoints_and_axis_pdf(dim: &Dimension) -> (Vector3, Vector3, Vector3, [f64; 2]) {
+    let base = dim.base();
+    match dim {
+        Dimension::Aligned(d) => {
+            let dx = d.second_point.x - d.first_point.x;
+            let dy = d.second_point.y - d.first_point.y;
+            let len = dx.hypot(dy);
+            let ux = if len > 1e-12 { dx / len } else { 1.0 };
+            let uy = if len > 1e-12 { dy / len } else { 0.0 };
+            let def_pt =
+                if d.definition_point != Vector3::ZERO || base.text_middle_point == Vector3::ZERO {
+                    d.definition_point
+                } else {
+                    base.text_middle_point
+                };
+            (d.first_point, d.second_point, def_pt, [ux, uy])
+        }
+        Dimension::Linear(d) => {
+            let ux = d.rotation.cos();
+            let uy = d.rotation.sin();
+            let def_pt =
+                if d.definition_point != Vector3::ZERO || base.text_middle_point == Vector3::ZERO {
+                    d.definition_point
+                } else {
+                    base.text_middle_point
+                };
+            (d.first_point, d.second_point, def_pt, [ux, uy])
+        }
+        _ => {
+            let dx = base.text_middle_point.x - base.definition_point.x;
+            let dy = base.text_middle_point.y - base.definition_point.y;
+            let len = dx.hypot(dy);
+            let ux = if len > 1e-12 { dx / len } else { 1.0 };
+            let uy = if len > 1e-12 { dy / len } else { 0.0 };
+            (
+                base.definition_point,
+                base.text_middle_point,
+                base.definition_point,
+                [ux, uy],
+            )
+        }
+    }
+}
+
+fn draw_filled_triangle_pdf(
+    content: &mut Content,
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    rgb: [f32; 3],
+) {
+    content.save_state();
+    content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+    content.move_to(p0[0], p0[1]);
+    content.line_to(p1[0], p1[1]);
+    content.line_to(p2[0], p2[1]);
+    content.close_path();
+    content.fill_nonzero();
+    content.restore_state();
+}
+
 fn plot_dimension_pdf(
     dim: &Dimension,
     xform: &Mat2D,
     vp: &mut PdfViewport,
+    unit_to_m: f64,
     rgb: [f32; 3],
     show_labels: bool,
     alphas: &mut AlphaRegistry,
     content: &mut Content,
 ) {
     let base = dim.base();
-    let (p1, p2) = match dim {
-        Dimension::Aligned(d) => (d.first_point, d.second_point),
-        Dimension::Linear(d) => (d.first_point, d.second_point),
-        _ => (base.definition_point, base.text_middle_point),
-    };
+    let (p1, p2, def_pt, axis) = dim_endpoints_and_axis_pdf(dim);
+    let n = [-axis[1], axis[0]];
+    let d1 = (def_pt.x - p1.x) * n[0] + (def_pt.y - p1.y) * n[1];
+    let d2 = (def_pt.x - p2.x) * n[0] + (def_pt.y - p2.y) * n[1];
+    let q1 = [p1.x + d1 * n[0], p1.y + d1 * n[1]];
+    let q2 = [p2.x + d2 * n[0], p2.y + d2 * n[1]];
+
     let s1 = vp.map_pt(xform.apply(p1.x, p1.y));
     let s2 = vp.map_pt(xform.apply(p2.x, p2.y));
-    let mid = vp.map_pt(xform.apply(base.text_middle_point.x, base.text_middle_point.y));
-    draw_polyline_pdf(
-        content,
-        alphas,
-        &[s1, s2],
-        false,
-        rgb,
-        0.55,
-        1.0,
-        Some(&[4.0, 2.0]),
-    );
+    let e1 = vp.map_pt(xform.apply(q1[0], q1[1]));
+    let e2 = vp.map_pt(xform.apply(q2[0], q2[1]));
+
+    let dx = e2[0] - e1[0];
+    let dy = e2[1] - e1[1];
+    let seg_len = dx.hypot(dy);
+    let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
+    let world_dim_text = 0.22 / unit_to_m;
+    let world_arrow = 0.24 / unit_to_m;
+    let font_pt = ((world_dim_text * eff_scale * MM_TO_PT) as f32)
+        .clamp(7.5, 32.0)
+        .min((seg_len * 0.28).max(7.5));
+    let arrow_len = ((world_arrow * eff_scale * MM_TO_PT) as f32)
+        .clamp(6.5, 28.0)
+        .min((seg_len * 0.24).max(5.5));
+
+    // Solid extension lines (linhas de chamada)
+    for (a, b) in [(s1, e1), (s2, e2)] {
+        let vx = b[0] - a[0];
+        let vy = b[1] - a[1];
+        let vlen = vx.hypot(vy);
+        if vlen > 2.0 {
+            let ux = vx / vlen;
+            let uy = vy / vlen;
+            let gap = (font_pt * 0.28).clamp(2.5, 9.0).min(vlen * 0.20);
+            let overshoot = (font_pt * 0.42).clamp(3.5, 13.0);
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &[
+                    [a[0] + ux * gap, a[1] + uy * gap],
+                    [b[0] + ux * overshoot, b[1] + uy * overshoot],
+                ],
+                false,
+                rgb,
+                0.50,
+                0.85,
+                None,
+            );
+        }
+    }
+
+    // Solid continuous dimension line (linha de cota)
+    draw_polyline_pdf(content, alphas, &[e1, e2], false, rgb, 0.75, 1.0, None);
+
+    if seg_len > 2.0 {
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        let px_n = -uy;
+        let py_n = ux;
+        let arrow_hw = arrow_len * 0.30;
+        let outward = seg_len >= 2.6 * arrow_len;
+        let dir1 = if outward { 1.0_f32 } else { -1.0_f32 };
+        let dir2 = if outward { -1.0_f32 } else { 1.0_f32 };
+        let b1 = [e1[0] + dir1 * ux * arrow_len, e1[1] + dir1 * uy * arrow_len];
+        draw_filled_triangle_pdf(
+            content,
+            e1,
+            [b1[0] + px_n * arrow_hw, b1[1] + py_n * arrow_hw],
+            [b1[0] - px_n * arrow_hw, b1[1] - py_n * arrow_hw],
+            rgb,
+        );
+        let b2 = [e2[0] + dir2 * ux * arrow_len, e2[1] + dir2 * uy * arrow_len];
+        draw_filled_triangle_pdf(
+            content,
+            e2,
+            [b2[0] + px_n * arrow_hw, b2[1] + py_n * arrow_hw],
+            [b2[0] - px_n * arrow_hw, b2[1] - py_n * arrow_hw],
+            rgb,
+        );
+    }
+
     if show_labels {
-        let lbl = base
-            .user_text
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
+        let override_txt = base
+            .text_override()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "<>");
+        let lbl = override_txt
             .map(strip_mtext_formatting)
-            .unwrap_or_else(|| format!("{}", round4(base.actual_measurement)));
+            .unwrap_or_else(|| format!("{:.2}", base.actual_measurement));
+        let mut angle_rad = (dy as f64).atan2(dx as f64);
+        if angle_rad > std::f64::consts::FRAC_PI_2 + 1e-3
+            || angle_rad < -std::f64::consts::FRAC_PI_2 - 1e-3
+        {
+            angle_rad += PI;
+        }
+        let (sin_r, cos_r) = (angle_rad as f32).sin_cos();
+        // Normal toward reading-top in PDF (+Y up): (-sin_r, cos_r)
+        let mid_x = 0.5 * (e1[0] + e2[0]) - sin_r * (font_pt * 0.62);
+        let mid_y = 0.5 * (e1[1] + e2[1]) + cos_r * (font_pt * 0.62);
+        let text_w = helvetica_text_width_pt(&lbl, font_pt);
+        let est_w = text_w + 4.0;
+        let est_h = font_pt * 1.15;
+        content.save_state();
+        content.set_fill_rgb(1.0, 1.0, 1.0);
+        content.transform([cos_r, sin_r, -sin_r, cos_r, mid_x, mid_y]);
+        content.rect(-est_w * 0.5, -font_pt * 0.42, est_w, est_h);
+        content.fill_nonzero();
+        content.restore_state();
+
+        let pos = [
+            mid_x - text_w * 0.5 * cos_r + (font_pt * 0.32) * sin_r,
+            mid_y - text_w * 0.5 * sin_r - (font_pt * 0.32) * cos_r,
+        ];
         draw_text_pdf(
             content,
             &lbl,
-            mid,
-            7.0,
-            0.0,
+            pos,
+            font_pt,
+            angle_rad,
             rgb,
             false,
             [1.0, 1.0, 1.0],
             AttachmentPoint::BottomCenter,
         );
+    }
+}
+
+/// Standard Adobe Helvetica AFM glyph widths (1/1000 em) for exact WinAnsi Type1 centering.
+fn helvetica_char_width_em(ch: char) -> f32 {
+    match ch {
+        ' ' => 278.0,
+        '!' => 278.0,
+        '"' => 355.0,
+        '#' => 556.0,
+        '$' => 556.0,
+        '%' => 889.0,
+        '&' => 667.0,
+        '\'' => 191.0,
+        '(' | ')' => 333.0,
+        '*' => 389.0,
+        '+' => 584.0,
+        ',' | '.' | ':' | ';' => 278.0,
+        '-' => 333.0,
+        '/' => 278.0,
+        '0'..='9' => 556.0,
+        '<' | '=' | '>' => 584.0,
+        '?' => 556.0,
+        '@' => 1015.0,
+        'A' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 667.0,
+        'B' => 667.0,
+        'C' | 'Ç' => 722.0,
+        'D' => 722.0,
+        'E' | 'É' | 'È' | 'Ê' | 'Ë' => 667.0,
+        'F' => 611.0,
+        'G' => 778.0,
+        'H' => 722.0,
+        'I' | 'Í' | 'Ì' | 'Î' | 'Ï' => 278.0,
+        'J' => 500.0,
+        'K' => 667.0,
+        'L' => 556.0,
+        'M' => 833.0,
+        'N' | 'Ñ' => 722.0,
+        'O' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 778.0,
+        'P' => 667.0,
+        'Q' => 778.0,
+        'R' => 722.0,
+        'S' => 667.0,
+        'T' => 611.0,
+        'U' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 722.0,
+        'V' | 'X' | 'Y' => 667.0,
+        'W' => 944.0,
+        'Z' => 611.0,
+        '[' | ']' => 278.0,
+        '\\' => 278.0,
+        '^' => 469.0,
+        '_' => 556.0,
+        '`' => 333.0,
+        'a' | 'á' | 'à' | 'â' | 'ã' | 'ä' => 556.0,
+        'b' | 'd' | 'g' | 'h' | 'n' | 'ñ' | 'p' | 'q' | 'u' | 'ú' | 'ù' | 'û' | 'ü' => 556.0,
+        'c' | 'ç' | 'k' | 's' | 'x' | 'y' | 'z' => 500.0,
+        'e' | 'é' | 'è' | 'ê' | 'ë' | 'o' | 'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 556.0,
+        'f' => 278.0,
+        'i' | 'í' | 'ì' | 'î' | 'ï' | 'j' | 'l' => 222.0,
+        'm' => 833.0,
+        'r' | 't' => 333.0,
+        'v' => 500.0,
+        'w' => 722.0,
+        '{' | '}' => 334.0,
+        '|' => 260.0,
+        '~' => 584.0,
+        '²' | '³' => 333.0,
+        '°' => 400.0,
+        '±' => 549.0,
+        '–' => 556.0,
+        '—' => 1000.0,
+        _ => 556.0,
+    }
+}
+
+fn helvetica_text_width_pt(text: &str, font_pt: f32) -> f32 {
+    let em_sum: f32 = text.chars().map(helvetica_char_width_em).sum();
+    (em_sum / 1000.0) * font_pt
+}
+
+fn resolve_monochrome_rgb(
+    doc: &CadDocument,
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+) -> [f32; 3] {
+    let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer);
+    if eff_layer.contains("VIEWPORT") {
+        [0.60, 0.62, 0.65]
+    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
+        [0.20, 0.20, 0.20]
+    } else if eff_layer.contains("MARGEM") && matches!(entity.common().color, Color::Index(8)) {
+        [0.45, 0.47, 0.50]
+    } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+        [0.0, 0.0, 0.0]
+    } else {
+        [0.07, 0.08, 0.10]
     }
 }
 
@@ -1852,4 +2224,15 @@ fn to_winansi_bytes(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helvetica_afm_widths_reflect_real_glyph_metrics() {
+        assert!(helvetica_text_width_pt("QUARTO", 10.0) > helvetica_text_width_pt("14.00 m²", 10.0));
+        assert!(helvetica_text_width_pt("W", 10.0) > helvetica_text_width_pt("I", 10.0));
+    }
 }

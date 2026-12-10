@@ -755,6 +755,7 @@ fn advanced_ops_hatch_dimension_attrib_array_explode_purge_diff_convert_preview(
         show_grid: true,
         show_labels: true,
         include_hidden: false,
+        monochrome: false,
         strict: false,
     })
     .unwrap();
@@ -1121,6 +1122,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_grid: false,
         show_labels: false,
         include_hidden: false,
+        monochrome: false,
         strict: false,
     })
     .unwrap();
@@ -1144,6 +1146,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_grid: false,
         show_labels: false,
         include_hidden: true,
+        monochrome: false,
         strict: false,
     })
     .unwrap();
@@ -1289,6 +1292,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_grid: true,
         show_labels: true,
         include_hidden: false,
+        monochrome: false,
         strict: false,
     })
     .unwrap();
@@ -1782,6 +1786,7 @@ fn styling_sha256_and_include_geometry_roundtrip() {
             show_grid: false,
             show_labels: true,
             include_hidden: false,
+            monochrome: false,
             strict: false,
         })
         .unwrap();
@@ -3108,4 +3113,246 @@ fn pdf_ref_extracts_texts_vectors_and_classifies_semantic_layers() {
         .suggested_layers
         .iter()
         .any(|s| s.layer == "ARQ-PISO" || s.layer == "ARQ-PAREDE" || s.layer == "ARQ-VEGETACAO"));
+}
+
+#[test]
+fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and_dimension_arrows() {
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("clean_layout_render.dxf");
+    let pdf_path = dir.path().join("clean_layout_render.pdf");
+
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: false,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "ARQ-PISO".to_string(),
+                color: Some(ColorInput::Name("cyan".to_string())),
+                line_weight: Some(LineWeightInput::Mm(0.18)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-COTA".to_string(),
+                color: Some(ColorInput::Name("red".to_string())),
+                line_weight: Some(LineWeightInput::Mm(0.13)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-PISO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([0.0, 0.0]),
+                width: 5.0,
+                height: 4.0,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: Some("ARQ-PISO".to_string()),
+                points: None,
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("SALA".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.24,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+            },
+            CadOp::AddDimension {
+                layer: Some("ARQ-COTA".to_string()),
+                color: None,
+                space: None,
+                start: PointInput::P2([0.0, 0.0]),
+                end: PointInput::P2([5.0, 0.0]),
+                offset: -0.75,
+                kind: cadx::cad::ops::DimKind::Horizontal,
+                text_override: None,
+            },
+            CadOp::AddDimension {
+                layer: Some("ARQ-COTA".to_string()),
+                color: None,
+                space: None,
+                start: PointInput::P2([0.0, 0.0]),
+                end: PointInput::P2([0.0, 4.0]),
+                offset: -0.85,
+                kind: cadx::cad::ops::DimKind::Vertical,
+                text_override: None,
+            },
+            CadOp::ConfigureLayout {
+                layout_name: Some("Prancha A0".to_string()),
+                paper: Some("A0".to_string()),
+                orientation: Some("landscape".to_string()),
+                margin_left_mm: Some(25.0),
+                margin_top_mm: Some(10.0),
+                margin_right_mm: Some(10.0),
+                margin_bottom_mm: Some(10.0),
+                scale: Some("1:20".to_string()),
+                project: Some("Teste Visual".to_string()),
+                title: Some("Planta Baixa".to_string()),
+                author: Some("Eng. Teste".to_string()),
+                sheet: Some("01/01".to_string()),
+                date: Some("2026-12-10".to_string()),
+                draw_frame: true,
+                draw_title_block: true,
+                create_viewport: true,
+            },
+        ],
+    })
+    .unwrap();
+
+    // 1. configure_layout must move root viewport off layer "0" so verify passes on first run
+    let insp = inspect::run(&inspect::InspectRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::All,
+        audit: true,
+        strict: false,
+        recover: false,
+        max_layers: 50,
+        max_blocks: 50,
+        include_system_blocks: false,
+    })
+    .unwrap();
+    let layer0_count = insp
+        .layers
+        .iter()
+        .find(|l| l.name == "0")
+        .map(|l| l.entities)
+        .unwrap_or(0);
+    assert_eq!(layer0_count, 0, "expected zero entities on layer 0");
+    let paper_insp = inspect::run(&inspect::InspectRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::parse("layout:Prancha A0").unwrap(),
+        audit: false,
+        strict: false,
+        recover: false,
+        max_layers: 50,
+        max_blocks: 50,
+        include_system_blocks: false,
+    })
+    .unwrap();
+    let pbounds = paper_insp.bounds.unwrap();
+    assert!(pbounds.min[0] >= -1e-6 && pbounds.min[1] >= -1e-6);
+
+    // 2. Vertical dimension with negative offset must sit to the left (x < 0)
+    let dim_q = query::run(&query::QueryRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::Model,
+        filter: EntityFilter {
+            layers: vec!["ARQ-COTA".to_string()],
+            ..Default::default()
+        },
+        expand_blocks: false,
+        include_geometry: true,
+        target_unit: Some("m".to_string()),
+        limit: 50,
+        strict: false,
+    })
+    .unwrap();
+    assert!(dim_q
+        .items
+        .iter()
+        .any(|it| it.bbox.map(|b| b[0] < -0.5).unwrap_or(false)));
+
+    // 3. Monochrome SVG rendering includes multi-line MTEXT (both SALA and 20.00 m²),
+    // centered anchor, filled dimension arrowheads (<polygon), and no rainbow colors.
+    let svg_prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::parse("layout:Prancha A0").unwrap(),
+        filter: EntityFilter::default(),
+        region: None,
+        width: 1600,
+        height: 1132,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: true,
+        strict: false,
+    })
+    .unwrap();
+    let svg = svg_prev.svg.unwrap();
+    assert!(svg.contains("SALA"));
+    assert!(svg.contains("20.00"));
+    assert!(svg.contains("text-anchor=\"middle\""));
+    assert!(svg.contains("<polygon points="));
+    assert!(!svg.contains("#ff4d4d"));
+    assert!(!svg.contains("#008b8b"));
+    assert!(!svg.contains("stroke-dasharray=\"4,2\""));
+
+    // 4. Plot + Verify passes immediately on first try
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path.clone(),
+        output: pdf_path.clone(),
+        png_output: None,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        space: SpaceSelector::parse("layout:Prancha A0").unwrap(),
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: false,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: true,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 1200,
+        preview_height: 850,
+    })
+    .unwrap();
+    assert!(plotted.margin_ok);
+    assert!((plotted.scale_mm_per_unit - 1.0).abs() < 1e-4);
+    assert!(plotted.actual_margins_mm.left >= 24.9 && plotted.actual_margins_mm.left <= 25.1);
+    assert!(plotted.actual_margins_mm.top >= 9.9 && plotted.actual_margins_mm.top <= 10.1);
+    assert!(plotted.actual_margins_mm.right >= 9.9 && plotted.actual_margins_mm.right <= 10.1);
+    assert!(plotted.actual_margins_mm.bottom >= 9.9 && plotted.actual_margins_mm.bottom <= 10.1);
+
+    let ver = verify::run(&verify::VerifyRequest {
+        path: dxf_path,
+        space: SpaceSelector::All,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        pdf_path: Some(pdf_path),
+        gap_tolerance: 5.0,
+        include_audit: true,
+        strict: false,
+    })
+    .unwrap();
+    assert!(ver.passed, "failed checks: {:?}", ver.failed_checks);
+    assert!(ver.margin_ok);
+    assert!(ver.actual_margins_mm.left >= 24.9 && ver.actual_margins_mm.left <= 25.1);
 }

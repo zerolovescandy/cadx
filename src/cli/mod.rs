@@ -338,6 +338,9 @@ pub struct RenderArgs {
     /// Include invisible entities and entities on OFF/FROZEN layers
     #[arg(long)]
     pub include_hidden: bool,
+    /// Render vectors and text in dark monochrome ink
+    #[arg(long)]
+    pub monochrome: bool,
     /// Allow overwriting an existing output file
     #[arg(long)]
     pub overwrite: bool,
@@ -955,6 +958,7 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 show_grid: !args.no_grid,
                 show_labels: !args.no_labels,
                 include_hidden: args.include_hidden,
+                monochrome: args.monochrome,
                 strict: args.strict,
             };
             let resp = preview::run(&req)?;

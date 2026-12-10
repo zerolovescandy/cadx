@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use acadrust::objects::ObjectType;
 use serde::{Deserialize, Serialize};
 
 use crate::cad::cache::open_cached;
-use crate::cad::io::{OpenMode, SpaceSelector};
+use crate::cad::geometry::effective_entity_layer;
+use crate::cad::io::{collect_space_entities, OpenMode, SpaceSelector};
 use crate::cad::pdf_ref::{parse_mediaboxes, PdfPageBox};
 use crate::cad::plot::{plot_pdf, MarginsMm, Orientation, PaperSelection, PlotOptions};
 use crate::commands::lint;
@@ -101,10 +103,37 @@ pub fn run(req: &VerifyRequest) -> Result<VerifyResponse, CadxError> {
         OpenMode::Failsafe
     };
     let (loaded, _) = open_cached(&req.path, mode)?;
+    let plot_space = if matches!(req.space, SpaceSelector::All) {
+        let mut sheet_layout: Option<String> = None;
+        for obj in loaded.document.objects.values() {
+            if let ObjectType::Layout(layout) = obj {
+                if !layout.name.eq_ignore_ascii_case("Model")
+                    && layout.paper_width > 0.0
+                    && layout.paper_height > 0.0
+                {
+                    let candidate = SpaceSelector::Layout(layout.name.clone());
+                    if let Ok(ents) = collect_space_entities(&loaded.document, &candidate) {
+                        if ents
+                            .iter()
+                            .any(|e| effective_entity_layer(e, None).eq_ignore_ascii_case("PRANCHA-MARGEM"))
+                        {
+                            sheet_layout = Some(layout.name.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        sheet_layout
+            .map(SpaceSelector::Layout)
+            .unwrap_or_else(|| req.space.clone())
+    } else {
+        req.space.clone()
+    };
     let plot_res = plot_pdf(
         &loaded.document,
         &PlotOptions {
-            space: req.space.clone(),
+            space: plot_space,
             filter: Default::default(),
             region: None,
             paper,

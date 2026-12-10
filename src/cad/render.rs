@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use acadrust::entities::{BoundaryEdge, Dimension, Hatch};
+use acadrust::entities::{AttachmentPoint, BoundaryEdge, Dimension, Hatch};
 use acadrust::types::{Color, Vector3};
 use acadrust::{CadDocument, EntityType};
 
@@ -32,6 +32,7 @@ pub struct RenderOptions {
     pub show_grid: bool,
     pub show_labels: bool,
     pub include_hidden: bool,
+    pub monochrome: bool,
 }
 
 impl Default for RenderOptions {
@@ -46,6 +47,7 @@ impl Default for RenderOptions {
             show_grid: true,
             show_labels: true,
             include_hidden: false,
+            monochrome: false,
         }
     }
 }
@@ -84,6 +86,10 @@ impl Mat2D {
             self.a * x + self.c * y + self.tx,
             self.b * x + self.d * y + self.ty,
         ]
+    }
+
+    fn scale_factor(&self) -> f64 {
+        ((self.a.hypot(self.b) + self.c.hypot(self.d)) * 0.5).max(1e-9)
     }
 
     fn then(&self, inner: &Self) -> Self {
@@ -126,13 +132,16 @@ struct Viewport {
 }
 
 impl Viewport {
-    fn new(bounds: &Bounds3D, width: u32, height: u32) -> Self {
+    fn new(bounds: &Bounds3D, width: u32, height: u32, full_bleed: bool) -> Self {
         let w = (width.max(120)) as f64;
         let h = (height.max(120)) as f64;
         let span_x = (bounds.max[0] - bounds.min[0]).abs().max(1e-3);
         let span_y = (bounds.max[1] - bounds.min[1]).abs().max(1e-3);
-        let usable_w = w * 0.88;
-        let usable_h = h * 0.86;
+        let (usable_w, usable_h) = if full_bleed {
+            (w, h)
+        } else {
+            (w * 0.93, h * 0.92)
+        };
         let scale = (usable_w / span_x).min(usable_h / span_y);
         let draw_w = span_x * scale;
         let draw_h = span_y * scale;
@@ -211,13 +220,47 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
     )
 }
 
+fn resolve_monochrome_hex(
+    doc: &CadDocument,
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+    light_bg: bool,
+) -> String {
+    let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer);
+    if !light_bg {
+        return if eff_layer.contains("VIEWPORT") {
+            "#6e7681".to_string()
+        } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+            "#ffffff".to_string()
+        } else {
+            "#d0d7de".to_string()
+        };
+    }
+    if eff_layer.contains("VIEWPORT") {
+        "#9aa0a6".to_string()
+    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
+        "#333333".to_string()
+    } else if eff_layer.contains("MARGEM") && matches!(entity.common().color, Color::Index(8)) {
+        "#70757a".to_string()
+    } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+        "#000000".to_string()
+    } else {
+        "#111111".to_string()
+    }
+}
+
 fn resolve_entity_hex_color(
     doc: &CadDocument,
     entity: &EntityType,
     parent_layer: Option<&str>,
     parent_color: Option<&str>,
     light_bg: bool,
+    monochrome: bool,
 ) -> String {
+    if monochrome {
+        return resolve_monochrome_hex(doc, entity, parent_layer, light_bg);
+    }
     let c = entity.common().color;
     match c {
         Color::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
@@ -271,6 +314,10 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
             continue;
         }
         if !matches_filter(doc, ent, &opts.filter) {
+            continue;
+        }
+        // Root Paper Space viewport (id == 1) is never drawn and often carries arbitrary default extents.
+        if matches!(ent, EntityType::Viewport(v) if v.id == 1) {
             continue;
         }
         let eb = entity_bounds(doc, ent);
@@ -333,7 +380,9 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
         });
     };
 
-    let vp = Viewport::new(&bounds, width, height);
+    let full_bleed =
+        matches!(opts.space, SpaceSelector::Paper | SpaceSelector::Layout(_)) && !opts.show_grid;
+    let vp = Viewport::new(&bounds, width, height, full_bleed);
 
     if opts.show_grid {
         writeln!(svg, r#"  <g id="cadx-grid" stroke="{grid_stroke}" stroke-width="1">"#).ok();
@@ -390,6 +439,7 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
 
     let mut rendered = 0usize;
     let mut visited = HashSet::new();
+    let mut clip_seq = 0usize;
     for ent in &selected {
         rendered += render_entity(
             doc,
@@ -398,10 +448,13 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
             &vp,
             None,
             None,
+            &opts.background,
             light_bg,
+            opts.monochrome,
             opts.show_labels,
             opts.include_hidden,
             0,
+            &mut clip_seq,
             &mut visited,
             &mut svg,
         );
@@ -425,18 +478,21 @@ fn render_entity(
     vp: &Viewport,
     parent_layer: Option<&str>,
     parent_color: Option<&str>,
+    bg_color: &str,
     light_bg: bool,
+    monochrome: bool,
     show_labels: bool,
     include_hidden: bool,
     depth: usize,
+    clip_seq: &mut usize,
     visited: &mut HashSet<String>,
     svg: &mut String,
 ) -> usize {
     if !include_hidden && !is_entity_visible(doc, entity, parent_layer) {
         return 0;
     }
-    let stroke = resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg);
-    let sw = (effective_line_weight_mm(doc, entity, parent_layer) * 4.5).clamp(0.8, 4.5);
+    let stroke = resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg, monochrome);
+    let sw = (effective_line_weight_mm(doc, entity, parent_layer).max(0.13) * 4.5).clamp(0.55, 4.5);
     let opacity = effective_opacity(doc, entity, parent_layer);
     let dash = match effective_linetype(doc, entity, parent_layer)
         .to_ascii_uppercase()
@@ -620,7 +676,8 @@ fn render_entity(
         }
         EntityType::Text(t) if show_labels => {
             let p = vp.map(xform.apply(t.insertion_point.x, t.insertion_point.y));
-            let font_px = (t.height * vp.scale).clamp(9.0, 28.0);
+            let eff_scale = xform.scale_factor() * vp.scale;
+            let font_px = (t.height * eff_scale).clamp(4.0, 48.0);
             let rot = -t.rotation.to_degrees();
             writeln!(
                 svg,
@@ -636,33 +693,80 @@ fn render_entity(
         }
         EntityType::MText(m) if show_labels => {
             let p = vp.map(xform.apply(m.insertion_point.x, m.insertion_point.y));
-            let font_px = (m.height * vp.scale).clamp(9.0, 28.0);
+            let eff_scale = xform.scale_factor() * vp.scale;
             let clean = strip_mtext_formatting(&m.value);
-            let first_line = clean.lines().next().unwrap_or("");
-            if m.background_fill_flags != 0 && !first_line.is_empty() {
-                let bg = if light_bg { "#ffffff" } else { "#11161d" };
-                let est_w = (first_line.chars().count() as f64) * font_px * 0.62 + 8.0;
-                let est_h = font_px * 1.35;
+            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
+            if lines.is_empty() {
+                return 0;
+            }
+            let mut font_px = (m.height * eff_scale).clamp(4.0, 48.0);
+            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
+            if m.rectangle_width > 0.0 {
+                let max_w_px = m.rectangle_width * eff_scale;
+                let est_w = max_chars * font_px * 0.60;
+                if est_w > max_w_px && est_w > 1.0 {
+                    font_px = (font_px * (max_w_px / est_w)).max(3.5);
+                }
+            }
+            let line_h = font_px * 1.28;
+            let n_lines = lines.len() as f64;
+            let block_w = max_chars * font_px * 0.58 + 6.0;
+            let block_h = n_lines * line_h + 4.0;
+            let (anchor, dx_block) = match m.attachment_point {
+                AttachmentPoint::TopCenter
+                | AttachmentPoint::MiddleCenter
+                | AttachmentPoint::BottomCenter => ("middle", -block_w * 0.5),
+                AttachmentPoint::TopRight
+                | AttachmentPoint::MiddleRight
+                | AttachmentPoint::BottomRight => ("end", -block_w),
+                _ => ("start", 0.0),
+            };
+            let dy_block = match m.attachment_point {
+                AttachmentPoint::TopLeft
+                | AttachmentPoint::TopCenter
+                | AttachmentPoint::TopRight => 0.0,
+                AttachmentPoint::MiddleLeft
+                | AttachmentPoint::MiddleCenter
+                | AttachmentPoint::MiddleRight => -block_h * 0.5,
+                _ => -block_h,
+            };
+            let rot_deg = -m.rotation.to_degrees();
+            let xform_attr = if m.rotation.abs() > 1e-4 {
+                format!(r#" transform="rotate({rot_deg:.2} {:.2} {:.2})""#, p[0], p[1])
+            } else {
+                String::new()
+            };
+            if m.background_fill_flags != 0 {
+                let bg = match m.background_color {
+                    Color::Rgb { r, g, b } => format!("#{r:02x}{g:02x}{b:02x}"),
+                    _ => bg_color.to_string(),
+                };
                 writeln!(
                     svg,
-                    r#"    <rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{bg}" fill-opacity="0.92" rx="2"/>"#,
-                    p[0] - 4.0,
-                    p[1] - font_px * 1.05
+                    r#"    <rect x="{:.2}" y="{:.2}" width="{block_w:.2}" height="{block_h:.2}" fill="{bg}" fill-opacity="0.94" rx="2"{xform_attr}/>"#,
+                    p[0] + dx_block,
+                    p[1] + dy_block
                 )
                 .ok();
             }
-            writeln!(
-                svg,
-                r#"    <text x="{:.2}" y="{:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}">{}</text>"#,
-                p[0],
-                p[1],
-                escape_xml(first_line)
-            )
-            .ok();
+            for (idx, line) in lines.iter().enumerate() {
+                let y_line = p[1] + dy_block + 2.0 + ((idx as f64) + 0.82) * line_h;
+                writeln!(
+                    svg,
+                    r#"    <text x="{:.2}" y="{y_line:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}" text-anchor="{anchor}"{xform_attr}>{}</text>"#,
+                    p[0],
+                    escape_xml(line)
+                )
+                .ok();
+            }
             1
         }
         EntityType::Dimension(dim) => {
-            render_dimension_svg(dim, xform, vp, &stroke, show_labels, svg);
+            let unit_to_m = unit_from_code(doc.header.insertion_units)
+                .to_meters
+                .unwrap_or(1.0)
+                .max(1e-6);
+            render_dimension_svg(dim, xform, vp, unit_to_m, &stroke, bg_color, show_labels, svg);
             1
         }
         EntityType::Point(pt) => {
@@ -709,10 +813,13 @@ fn render_entity(
                         vp,
                         Some(ins_layer),
                         Some(&stroke),
+                        bg_color,
                         light_bg,
+                        monochrome,
                         show_labels,
                         include_hidden,
                         depth + 1,
+                        clip_seq,
                         visited,
                         svg,
                     );
@@ -771,6 +878,14 @@ fn render_entity(
                 ty: v.center.y - mcy * s,
             };
             let combined = xform.then(&local);
+            *clip_seq += 1;
+            let clip_id = *clip_seq;
+            writeln!(
+                svg,
+                r#"    <clipPath id="vp-clip-{clip_id}"><rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}"/></clipPath>"#
+            )
+            .ok();
+            writeln!(svg, r#"    <g clip-path="url(#vp-clip-{clip_id})">"#).ok();
             let mut count = 0usize;
             for model_ent in doc.model_space_entities() {
                 count += render_entity(
@@ -780,14 +895,18 @@ fn render_entity(
                     vp,
                     None,
                     None,
+                    bg_color,
                     light_bg,
+                    monochrome,
                     show_labels,
                     include_hidden,
                     depth + 1,
+                    clip_seq,
                     visited,
                     svg,
                 );
             }
+            writeln!(svg, "    </g>").ok();
             count.max(1)
         }
         _ => 0,
@@ -939,41 +1058,193 @@ fn render_hatch_svg(
     }
 }
 
+fn dimension_endpoints_and_axis(dim: &Dimension) -> (Vector3, Vector3, Vector3, [f64; 2]) {
+    let base = dim.base();
+    match dim {
+        Dimension::Aligned(d) => {
+            let dx = d.second_point.x - d.first_point.x;
+            let dy = d.second_point.y - d.first_point.y;
+            let len = dx.hypot(dy);
+            let ux = if len > 1e-12 { dx / len } else { 1.0 };
+            let uy = if len > 1e-12 { dy / len } else { 0.0 };
+            let def_pt =
+                if d.definition_point != Vector3::ZERO || base.text_middle_point == Vector3::ZERO {
+                    d.definition_point
+                } else {
+                    base.text_middle_point
+                };
+            (d.first_point, d.second_point, def_pt, [ux, uy])
+        }
+        Dimension::Linear(d) => {
+            let ux = d.rotation.cos();
+            let uy = d.rotation.sin();
+            let def_pt =
+                if d.definition_point != Vector3::ZERO || base.text_middle_point == Vector3::ZERO {
+                    d.definition_point
+                } else {
+                    base.text_middle_point
+                };
+            (d.first_point, d.second_point, def_pt, [ux, uy])
+        }
+        _ => {
+            let dx = base.text_middle_point.x - base.definition_point.x;
+            let dy = base.text_middle_point.y - base.definition_point.y;
+            let len = dx.hypot(dy);
+            let ux = if len > 1e-12 { dx / len } else { 1.0 };
+            let uy = if len > 1e-12 { dy / len } else { 0.0 };
+            (
+                base.definition_point,
+                base.text_middle_point,
+                base.definition_point,
+                [ux, uy],
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_dimension_svg(
     dim: &Dimension,
     xform: &Mat2D,
     vp: &Viewport,
+    unit_to_m: f64,
     stroke: &str,
+    bg_color: &str,
     show_labels: bool,
     svg: &mut String,
 ) {
     let base = dim.base();
-    let (p1, p2) = match dim {
-        Dimension::Aligned(d) => (d.first_point, d.second_point),
-        Dimension::Linear(d) => (d.first_point, d.second_point),
-        _ => (base.definition_point, base.text_middle_point),
-    };
+    let (p1, p2, def_pt, axis) = dimension_endpoints_and_axis(dim);
+    let n = [-axis[1], axis[0]];
+    let d1 = (def_pt.x - p1.x) * n[0] + (def_pt.y - p1.y) * n[1];
+    let d2 = (def_pt.x - p2.x) * n[0] + (def_pt.y - p2.y) * n[1];
+    let q1 = [p1.x + d1 * n[0], p1.y + d1 * n[1]];
+    let q2 = [p2.x + d2 * n[0], p2.y + d2 * n[1]];
+
     let s1 = vp.map(xform.apply(p1.x, p1.y));
     let s2 = vp.map(xform.apply(p2.x, p2.y));
-    let mid = vp.map(xform.apply(base.text_middle_point.x, base.text_middle_point.y));
+    let e1 = vp.map(xform.apply(q1[0], q1[1]));
+    let e2 = vp.map(xform.apply(q2[0], q2[1]));
+
+    let dx = e2[0] - e1[0];
+    let dy = e2[1] - e1[1];
+    let seg_len = dx.hypot(dy);
+    let eff_scale = xform.scale_factor() * vp.scale;
+    let world_dim_text = 0.22 / unit_to_m;
+    let world_arrow = 0.24 / unit_to_m;
+    let font_px = (world_dim_text * eff_scale)
+        .clamp(10.0, 34.0)
+        .min((seg_len * 0.28).max(10.0));
+    let arrow_len = (world_arrow * eff_scale)
+        .clamp(8.5, 28.0)
+        .min((seg_len * 0.24).max(6.5));
+
+    // Solid extension lines (linhas de chamada) with gap from geometry and overshoot past dim line
+    for (a, b) in [(s1, e1), (s2, e2)] {
+        let vx = b[0] - a[0];
+        let vy = b[1] - a[1];
+        let vlen = vx.hypot(vy);
+        if vlen > 2.0 {
+            let ux = vx / vlen;
+            let uy = vy / vlen;
+            let gap = (font_px * 0.28).clamp(2.5, 9.0).min(vlen * 0.20);
+            let overshoot = (font_px * 0.42).clamp(3.5, 13.0);
+            writeln!(
+                svg,
+                r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="0.90" stroke-opacity="0.85"/>"#,
+                a[0] + ux * gap,
+                a[1] + uy * gap,
+                b[0] + ux * overshoot,
+                b[1] + uy * overshoot
+            )
+            .ok();
+        }
+    }
+
+    // Solid continuous dimension line (linha de cota)
     writeln!(
         svg,
-        r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="1" stroke-dasharray="4,2"/>"#,
-        s1[0], s1[1], s2[0], s2[1]
+        r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="1.25"/>"#,
+        e1[0], e1[1], e2[0], e2[1]
     )
     .ok();
-    if show_labels {
-        let lbl = base
-            .user_text
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(strip_mtext_formatting)
-            .unwrap_or_else(|| format!("{}", round4(base.actual_measurement)));
+
+    if seg_len > 2.0 {
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        let px_n = -uy;
+        let py_n = ux;
+        let arrow_hw = arrow_len * 0.30;
+        let outward = seg_len >= 2.6 * arrow_len;
+        let dir1 = if outward { 1.0 } else { -1.0 };
+        let dir2 = if outward { -1.0 } else { 1.0 };
+        // Arrowhead at e1
+        let b1x = e1[0] + dir1 * ux * arrow_len;
+        let b1y = e1[1] + dir1 * uy * arrow_len;
         writeln!(
             svg,
-            r#"    <text x="{:.2}" y="{:.2}" fill="{stroke}" font-family="monospace" font-size="11" text-anchor="middle">{}</text>"#,
-            mid[0],
-            mid[1],
+            r#"    <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{stroke}"/>"#,
+            e1[0],
+            e1[1],
+            b1x + px_n * arrow_hw,
+            b1y + py_n * arrow_hw,
+            b1x - px_n * arrow_hw,
+            b1y - py_n * arrow_hw
+        )
+        .ok();
+        // Arrowhead at e2
+        let b2x = e2[0] + dir2 * ux * arrow_len;
+        let b2y = e2[1] + dir2 * uy * arrow_len;
+        writeln!(
+            svg,
+            r#"    <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{stroke}"/>"#,
+            e2[0],
+            e2[1],
+            b2x + px_n * arrow_hw,
+            b2y + py_n * arrow_hw,
+            b2x - px_n * arrow_hw,
+            b2y - py_n * arrow_hw
+        )
+        .ok();
+    }
+
+    if show_labels {
+        let override_txt = base
+            .text_override()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "<>");
+        let lbl = override_txt
+            .map(strip_mtext_formatting)
+            .unwrap_or_else(|| format!("{:.2}", base.actual_measurement));
+        let mut angle_rad = dy.atan2(dx);
+        if angle_rad > std::f64::consts::FRAC_PI_2 + 1e-3
+            || angle_rad < -std::f64::consts::FRAC_PI_2 - 1e-3
+        {
+            angle_rad += PI;
+        }
+        let angle_deg = angle_rad.to_degrees();
+        // Normal pointing toward reading-top (up for horizontal, left for vertical)
+        let up_nx = angle_rad.sin();
+        let up_ny = -angle_rad.cos();
+        let mid_x = 0.5 * (e1[0] + e2[0]) + up_nx * (font_px * 0.65);
+        let mid_y = 0.5 * (e1[1] + e2[1]) + up_ny * (font_px * 0.65);
+        let est_w = (lbl.chars().count() as f64) * font_px * 0.62 + 4.0;
+        let est_h = font_px * 1.15;
+        let rot_attr = if angle_deg.abs() > 0.1 {
+            format!(r#" transform="rotate({angle_deg:.2} {mid_x:.2} {mid_y:.2})""#)
+        } else {
+            String::new()
+        };
+        writeln!(
+            svg,
+            r#"    <rect x="{:.2}" y="{:.2}" width="{est_w:.2}" height="{est_h:.2}" fill="{bg_color}" fill-opacity="0.90" rx="1"{rot_attr}/>"#,
+            mid_x - est_w * 0.5,
+            mid_y - est_h * 0.62
+        )
+        .ok();
+        writeln!(
+            svg,
+            r#"    <text x="{mid_x:.2}" y="{mid_y:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}" text-anchor="middle" dominant-baseline="central"{rot_attr}>{}</text>"#,
             escape_xml(&lbl)
         )
         .ok();

@@ -57,6 +57,8 @@ pub struct PreviewRequest {
     #[serde(default)]
     pub include_hidden: bool,
     #[serde(default)]
+    pub monochrome: bool,
+    #[serde(default)]
     pub strict: bool,
 }
 
@@ -132,6 +134,7 @@ pub fn run(req: &PreviewRequest) -> Result<PreviewResponse, CadxError> {
         show_grid: req.show_grid,
         show_labels: req.show_labels,
         include_hidden: req.include_hidden,
+        monochrome: req.monochrome,
     };
 
     let result = render_svg(doc, &opts)?;

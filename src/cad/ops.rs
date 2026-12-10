@@ -1363,9 +1363,16 @@ fn build_geometry_entity(
                     let mut d = DimensionAligned::new(p1, p2);
                     d.set_offset(*offset);
                     d.base.common = common;
+                    d.base.definition_point = d.definition_point;
+                    let dir = p2 - p1;
+                    let perp = if dir.length() > 1e-12 {
+                        Vector3::new(-dir.y, dir.x, 0.0).normalize()
+                    } else {
+                        Vector3::new(0.0, 1.0, 0.0)
+                    };
                     d.base.text_middle_point = Vector3::new(
-                        0.5 * (p1.x + p2.x),
-                        0.5 * (p1.y + p2.y) + offset * 0.5,
+                        0.5 * (p1.x + p2.x) + perp.x * offset,
+                        0.5 * (p1.y + p2.y) + perp.y * offset,
                         0.0,
                     );
                     if let Some(ref txt) = text_override {
@@ -1376,10 +1383,15 @@ fn build_geometry_entity(
                 }
                 DimKind::Horizontal => {
                     let mut d = DimensionLinear::horizontal(p1, p2);
-                    d.set_offset(*offset);
+                    let y_dim = if *offset < 0.0 {
+                        p1.y.min(p2.y) + *offset
+                    } else {
+                        p1.y.max(p2.y) + *offset
+                    };
+                    d.definition_point = Vector3::new(p2.x, y_dim, 0.0);
                     d.base.common = common;
-                    d.base.text_middle_point =
-                        Vector3::new(0.5 * (p1.x + p2.x), p2.y + offset, 0.0);
+                    d.base.definition_point = d.definition_point;
+                    d.base.text_middle_point = Vector3::new(0.5 * (p1.x + p2.x), y_dim, 0.0);
                     if let Some(ref txt) = text_override {
                         d.base.text = txt.clone();
                         d.base.user_text = Some(txt.clone());
@@ -1388,10 +1400,16 @@ fn build_geometry_entity(
                 }
                 DimKind::Vertical => {
                     let mut d = DimensionLinear::vertical(p1, p2);
-                    d.set_offset(*offset);
+                    // Negative offset places vertical dimension left (-X); positive goes right (+X).
+                    let x_dim = if *offset < 0.0 {
+                        p1.x.min(p2.x) + *offset
+                    } else {
+                        p1.x.max(p2.x) + *offset
+                    };
+                    d.definition_point = Vector3::new(x_dim, p2.y, 0.0);
                     d.base.common = common;
-                    d.base.text_middle_point =
-                        Vector3::new(p2.x - offset, 0.5 * (p1.y + p2.y), 0.0);
+                    d.base.definition_point = d.definition_point;
+                    d.base.text_middle_point = Vector3::new(x_dim, 0.5 * (p1.y + p2.y), 0.0);
                     if let Some(ref txt) = text_override {
                         d.base.text = txt.clone();
                         d.base.user_text = Some(txt.clone());
@@ -1952,9 +1970,9 @@ pub fn apply_ops_with_options(
                 };
                 let mut text_parts = Vec::new();
                 if let Some(ref pfx) = prefix {
-                    let t = pfx.trim();
+                    let t = pfx.trim().replace('\n', r"\P");
                     if !t.is_empty() {
-                        text_parts.push(t.to_string());
+                        text_parts.push(t);
                     }
                 }
                 text_parts.push(format!("{net_conv:.dec$} {area_unit_str}"));
@@ -1993,6 +2011,7 @@ pub fn apply_ops_with_options(
                 mtxt.insertion_point = pos_vec;
                 mtxt.value = formatted_text.clone();
                 mtxt.height = *height;
+                mtxt.rectangle_width = 0.0;
                 mtxt.rotation = rotation_deg.to_radians();
                 mtxt.attachment_point = parse_attachment_point(
                     attachment.as_deref().unwrap_or("middle_center"),
@@ -2517,6 +2536,33 @@ pub fn apply_ops_with_options(
                     ensure_layer_exists(doc, layer_n, &mut summary)?;
                 }
 
+                // Move any auto-created Paper Space root viewport (id == 1) off layer "0"
+                // and fit its bounds to the configured sheet so it never pollutes Paper Space extents.
+                let existing_layout_handles = collect_matching_handles_in_space(
+                    doc,
+                    &EntityFilter::default(),
+                    Some(&layout_space),
+                )?;
+                for vh in existing_layout_handles {
+                    if let Some(EntityType::Viewport(v)) = doc.get_entity_mut(vh) {
+                        let mut changed = false;
+                        if v.common.layer.is_empty() || v.common.layer.eq_ignore_ascii_case("0") {
+                            v.common.layer = "PRANCHA-VIEWPORT".to_string();
+                            changed = true;
+                        }
+                        if v.id == 1 {
+                            v.center = Vector3::new(0.5 * w_mm, 0.5 * h_mm, 0.0);
+                            v.width = w_mm;
+                            v.height = h_mm;
+                            v.view_height = h_mm;
+                            changed = true;
+                        }
+                        if changed {
+                            summary.entities_modified += 1;
+                        }
+                    }
+                }
+
                 if *draw_frame {
                     let mut outer = LwPolyline::new();
                     outer.common = build_common(
@@ -2585,8 +2631,8 @@ pub fn apply_ops_with_options(
                 let unit_info = unit_from_code(doc.header.insertion_units);
                 let doc_unit_to_mm = unit_info.to_meters.map(|m| m * 1000.0).unwrap_or(1.0);
 
-                let carimbo_w = 178.0_f64.min((w_mm - left - right - 10.0).max(60.0));
-                let carimbo_h = 60.0_f64;
+                let carimbo_w = 185.0_f64.min((w_mm - left - right - 10.0).max(60.0));
+                let carimbo_h = 64.0_f64;
                 let vp_x0 = left + 5.0;
                 let vp_x1 = w_mm - right - 5.0;
                 let vp_y0 = if *draw_title_block {
@@ -2646,7 +2692,7 @@ pub fn apply_ops_with_options(
                     summary.entities_added += 1;
                     summary.created_handles.push(format_handle(h_box));
 
-                    for dy in [18.0, 38.0] {
+                    for dy in [16.0, 32.0, 48.0] {
                         let mut ln = Line::new();
                         ln.common = build_common(
                             doc,
@@ -2675,21 +2721,29 @@ pub fn apply_ops_with_options(
                     let auth_str = author.as_deref().unwrap_or("RESP. TECNICO");
                     let sheet_str = sheet.as_deref().unwrap_or("01/01");
                     let date_str = date.as_deref().unwrap_or("ABNT NBR");
+                    let max_text_w = (carimbo_w - 8.0).max(20.0);
 
                     let rows = [
-                        (cy0 + 49.0, 3.8, format!("PROJETO: {proj_str}")),
-                        (cy0 + 28.0, 3.2, format!("PRANCHA: {title_str}")),
+                        (cy0 + 56.0, 3.6_f64, format!("PROJETO: {proj_str}")),
+                        (cy0 + 40.0, 3.0_f64, format!("PRANCHA: {title_str}")),
                         (
-                            cy0 + 9.0,
-                            2.6,
+                            cy0 + 24.0,
+                            2.6_f64,
                             format!(
-                                "ESC: {scale_label} | FOLHA: {} ({}) | {sheet_str} | {auth_str} | {date_str}",
+                                "ESCALA: {scale_label}  |  FOLHA: {} ({})  |  {sheet_str}",
                                 paper_spec.label(),
                                 unit_info.symbol
                             ),
                         ),
+                        (
+                            cy0 + 8.0,
+                            2.4_f64,
+                            format!("RESP.: {auth_str}  |  {date_str}"),
+                        ),
                     ];
-                    for (ry, rh, rtxt) in rows {
+                    for (ry, base_h, rtxt) in rows {
+                        let chars = rtxt.chars().count().max(1) as f64;
+                        let h_fit = base_h.min(max_text_w / (chars * 0.62)).max(1.8);
                         let mut mt = MText::new();
                         mt.common = build_common(
                             doc,
@@ -2704,7 +2758,8 @@ pub fn apply_ops_with_options(
                         )?;
                         mt.insertion_point = Vector3::new(cx0 + 4.0, ry, 0.0);
                         mt.value = rtxt;
-                        mt.height = rh;
+                        mt.height = h_fit;
+                        mt.rectangle_width = max_text_w;
                         mt.attachment_point = AttachmentPoint::MiddleLeft;
                         let hm = add_entity_in_space(
                             doc,
@@ -2726,8 +2781,8 @@ pub fn apply_ops_with_options(
                         doc,
                         StyleRef {
                             layer: Some("PRANCHA-VIEWPORT"),
-                            color: Some(&ColorInput::Name("cyan".to_string())),
-                            line_weight: Some(&LineWeightInput::Mm(0.18)),
+                            color: Some(&ColorInput::Index(8)),
+                            line_weight: Some(&LineWeightInput::Mm(0.13)),
                             line_type: None,
                             transparency: None,
                         },
