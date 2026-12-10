@@ -1,0 +1,1855 @@
+use std::collections::{BTreeMap, HashSet};
+use std::f64::consts::PI;
+
+use acadrust::entities::{AttachmentPoint, BoundaryEdge, Dimension, Hatch};
+use acadrust::objects::ObjectType;
+use acadrust::types::{Color, Vector3};
+use acadrust::{CadDocument, EntityType};
+use pdf_writer::types::{LineCapStyle, LineJoinStyle};
+use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
+use serde::{Deserialize, Serialize};
+
+use crate::cad::geometry::{
+    arc_sweep_radians, block_unit_scale, effective_entity_layer, effective_line_weight_mm,
+    effective_linetype, effective_opacity, entity_bounds, insert_instance_offsets,
+    is_entity_visible, matches_filter, sample_bulge_segment, sample_spline_points, Bounds3D,
+    EntityFilter, RegionFilter,
+};
+use crate::cad::io::{collect_space_entities, SpaceSelector};
+use crate::cad::text::strip_mtext_formatting;
+use crate::cad::units::unit_from_code;
+use crate::error::CadxError;
+use crate::output::round4;
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+const MAX_PLOT_BLOCK_DEPTH: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSize {
+    A4,
+    A3,
+    A2,
+    A1,
+    A0,
+    Custom { width_mm: f64, height_mm: f64 },
+}
+
+impl PaperSize {
+    pub fn parse(spec: &str) -> Result<Self, CadxError> {
+        let trimmed = spec.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        match upper.as_str() {
+            "A4" => Ok(Self::A4),
+            "A3" => Ok(Self::A3),
+            "A2" => Ok(Self::A2),
+            "A1" => Ok(Self::A1),
+            "A0" => Ok(Self::A0),
+            _ => {
+                let cleaned = upper.trim_end_matches("MM").trim();
+                let parts: Vec<&str> = cleaned
+                    .split(['x', 'X', ','])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.len() == 2 {
+                    let w: f64 = parts[0].parse().map_err(|_| {
+                        CadxError::InvalidOperation(format!("invalid paper size: {spec}"))
+                    })?;
+                    let h: f64 = parts[1].parse().map_err(|_| {
+                        CadxError::InvalidOperation(format!("invalid paper size: {spec}"))
+                    })?;
+                    if w <= 10.0 || h <= 10.0 || !w.is_finite() || !h.is_finite() {
+                        return Err(CadxError::InvalidOperation(format!(
+                            "paper dimensions must be > 10mm: {spec}"
+                        )));
+                    }
+                    Ok(Self::Custom {
+                        width_mm: w,
+                        height_mm: h,
+                    })
+                } else {
+                    Err(CadxError::InvalidOperation(format!(
+                        "unsupported paper size '{spec}' (use A4, A3, A2, A1, A0, or WxH in mm)"
+                    )))
+                }
+            }
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::A4 => "A4".to_string(),
+            Self::A3 => "A3".to_string(),
+            Self::A2 => "A2".to_string(),
+            Self::A1 => "A1".to_string(),
+            Self::A0 => "A0".to_string(),
+            Self::Custom {
+                width_mm,
+                height_mm,
+            } => format!("{}x{}mm", round4(*width_mm), round4(*height_mm)),
+        }
+    }
+
+    /// Base (short, long) dimensions in mm.
+    pub fn base_dimensions_mm(&self) -> (f64, f64) {
+        match self {
+            Self::A4 => (210.0, 297.0),
+            Self::A3 => (297.0, 420.0),
+            Self::A2 => (420.0, 594.0),
+            Self::A1 => (594.0, 841.0),
+            Self::A0 => (841.0, 1189.0),
+            Self::Custom {
+                width_mm,
+                height_mm,
+            } => (*width_mm, *height_mm),
+        }
+    }
+
+    pub fn default_margin_mm(&self) -> f64 {
+        match self {
+            Self::A4 => 15.0,
+            Self::A3 => 20.0,
+            Self::A2 => 25.0,
+            Self::A1 | Self::A0 => 40.0,
+            Self::Custom {
+                width_mm,
+                height_mm,
+            } => (width_mm.min(*height_mm) * 0.05).clamp(10.0, 40.0),
+        }
+    }
+
+    /// ABNT normative technical sheet margins (25 mm binding left margin, 10 mm top/right/bottom).
+    pub fn default_margins_abnt(&self) -> MarginsMm {
+        let _ = self.base_dimensions_mm();
+        MarginsMm {
+            top: 10.0,
+            right: 10.0,
+            bottom: 10.0,
+            left: 25.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    #[default]
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    pub fn parse(s: &str) -> Result<Self, CadxError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "portrait" => Ok(Self::Portrait),
+            "landscape" => Ok(Self::Landscape),
+            other => Err(CadxError::InvalidOperation(format!(
+                "invalid orientation '{other}' (expected auto, portrait, or landscape)"
+            ))),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MarginsMm {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+impl MarginsMm {
+    pub fn uniform(mm: f64) -> Self {
+        Self {
+            top: mm,
+            right: mm,
+            bottom: mm,
+            left: mm,
+        }
+    }
+
+    pub fn validate(&self, page_w_mm: f64, page_h_mm: f64) -> Result<(), CadxError> {
+        let vals = [self.top, self.right, self.bottom, self.left];
+        if vals.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err(CadxError::InvalidOperation(
+                "margins must be finite non-negative numbers in mm".to_string(),
+            ));
+        }
+        if self.left + self.right >= page_w_mm - 5.0 {
+            return Err(CadxError::InvalidOperation(format!(
+                "horizontal margins ({:.1}mm + {:.1}mm) exceed page width ({:.1}mm)",
+                self.left, self.right, page_w_mm
+            )));
+        }
+        if self.top + self.bottom >= page_h_mm - 5.0 {
+            return Err(CadxError::InvalidOperation(format!(
+                "vertical margins ({:.1}mm + {:.1}mm) exceed page height ({:.1}mm)",
+                self.top, self.bottom, page_h_mm
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn rounded(&self) -> Self {
+        Self {
+            top: round4(self.top),
+            right: round4(self.right),
+            bottom: round4(self.bottom),
+            left: round4(self.left),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSelection {
+    #[default]
+    Auto,
+    Explicit(PaperSize),
+}
+
+impl PaperSelection {
+    pub fn parse(spec: &str) -> Result<Self, CadxError> {
+        if spec.trim().eq_ignore_ascii_case("auto") {
+            Ok(Self::Auto)
+        } else {
+            Ok(Self::Explicit(PaperSize::parse(spec)?))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DwgPlotStandard {
+    pub paper: PaperSize,
+    pub orientation: Orientation,
+    pub margins: MarginsMm,
+}
+
+fn match_iso_paper(w_mm: f64, h_mm: f64) -> PaperSize {
+    let a = w_mm.min(h_mm);
+    let b = w_mm.max(h_mm);
+    for (paper, sw, lw) in [
+        (PaperSize::A4, 210.0, 297.0),
+        (PaperSize::A3, 297.0, 420.0),
+        (PaperSize::A2, 420.0, 594.0),
+        (PaperSize::A1, 594.0, 841.0),
+        (PaperSize::A0, 841.0, 1189.0),
+    ] {
+        if (a - sw).abs() <= 5.0 && (b - lw).abs() <= 5.0 {
+            return paper;
+        }
+    }
+    PaperSize::Custom {
+        width_mm: round4(a),
+        height_mm: round4(b),
+    }
+}
+
+fn extract_layout_standard(layout: &acadrust::objects::Layout) -> Option<DwgPlotStandard> {
+    let unit_to_mm = if layout.plot_paper_units == 0 {
+        25.4
+    } else {
+        1.0
+    };
+    let mut w = layout.paper_width * unit_to_mm;
+    let mut h = layout.paper_height * unit_to_mm;
+    if !w.is_finite() || !h.is_finite() || w <= 10.0 || h <= 10.0 {
+        return None;
+    }
+    if matches!(layout.plot_rotation, 1 | 3) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let paper = match_iso_paper(w, h);
+    let orientation = if w >= h {
+        Orientation::Landscape
+    } else {
+        Orientation::Portrait
+    };
+
+    let raw_margins = MarginsMm {
+        top: (layout.plot_margin_top * unit_to_mm).max(0.0),
+        right: (layout.plot_margin_right * unit_to_mm).max(0.0),
+        bottom: (layout.plot_margin_bottom * unit_to_mm).max(0.0),
+        left: (layout.plot_margin_left * unit_to_mm).max(0.0),
+    };
+    let all_tiny = raw_margins.top < 1.0
+        && raw_margins.right < 1.0
+        && raw_margins.bottom < 1.0
+        && raw_margins.left < 1.0;
+    let candidate = if all_tiny {
+        paper.default_margins_abnt()
+    } else {
+        MarginsMm {
+            top: raw_margins.top.max(8.0),
+            right: raw_margins.right.max(8.0),
+            bottom: raw_margins.bottom.max(8.0),
+            left: raw_margins.left.max(8.0),
+        }
+    };
+    let margins = if candidate.validate(w.max(h), w.min(h)).is_ok()
+        && candidate.validate(w, h).is_ok()
+    {
+        candidate
+    } else {
+        paper.default_margins_abnt()
+    };
+    Some(DwgPlotStandard {
+        paper,
+        orientation,
+        margins,
+    })
+}
+
+/// Detect existing plot settings (paper size, orientation, margins) stored in the DWG/DXF layouts.
+pub fn detect_dwg_plot_standard(
+    doc: &CadDocument,
+    space: &SpaceSelector,
+) -> Option<DwgPlotStandard> {
+    let mut model_std: Option<DwgPlotStandard> = None;
+    let mut first_sheet_std: Option<DwgPlotStandard> = None;
+
+    for obj in doc.objects.values() {
+        let ObjectType::Layout(layout) = obj else {
+            continue;
+        };
+        if let SpaceSelector::Layout(target) = space {
+            if layout.name.eq_ignore_ascii_case(target) {
+                return extract_layout_standard(layout);
+            }
+            continue;
+        }
+        let Some(std_cfg) = extract_layout_standard(layout) else {
+            continue;
+        };
+        if layout.name.eq_ignore_ascii_case("Model") {
+            model_std = Some(std_cfg);
+        } else if first_sheet_std.is_none() {
+            first_sheet_std = Some(std_cfg);
+        }
+    }
+
+    match space {
+        SpaceSelector::Paper => first_sheet_std,
+        SpaceSelector::Model | SpaceSelector::All => model_std.or(first_sheet_std),
+        SpaceSelector::Layout(_) => None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlotLegendEntry {
+    pub layer: String,
+    pub label: String,
+    pub color_hex: String,
+    pub line_type: String,
+    pub entities: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlotOptions {
+    pub space: SpaceSelector,
+    pub filter: EntityFilter,
+    pub region: Option<RegionFilter>,
+    pub paper: PaperSelection,
+    pub orientation: Orientation,
+    pub margins: Option<MarginsMm>,
+    pub show_frame: bool,
+    pub show_labels: bool,
+    pub show_legend: bool,
+    pub layer_descriptions: BTreeMap<String, String>,
+    pub include_hidden: bool,
+    pub monochrome: bool,
+    pub title: Option<String>,
+}
+
+impl Default for PlotOptions {
+    fn default() -> Self {
+        Self {
+            space: SpaceSelector::Model,
+            filter: EntityFilter::default(),
+            region: None,
+            paper: PaperSelection::Auto,
+            orientation: Orientation::Auto,
+            margins: None,
+            show_frame: true,
+            show_labels: true,
+            show_legend: true,
+            layer_descriptions: BTreeMap::new(),
+            include_hidden: false,
+            monochrome: false,
+            title: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlotResult {
+    pub pdf_bytes: Vec<u8>,
+    pub entities_rendered: usize,
+    pub paper: String,
+    pub paper_source: &'static str,
+    pub orientation: String,
+    pub page_size_mm: [f64; 2],
+    pub requested_margins_mm: MarginsMm,
+    pub actual_margins_mm: MarginsMm,
+    pub margin_ok: bool,
+    pub scale_mm_per_unit: f64,
+    pub bounds: Option<Bounds3D>,
+    pub legend: Vec<PlotLegendEntry>,
+}
+
+#[derive(Clone, Copy)]
+struct Mat2D {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+}
+
+impl Mat2D {
+    fn identity() -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
+    fn apply(&self, x: f64, y: f64) -> [f64; 2] {
+        [
+            self.a * x + self.c * y + self.tx,
+            self.b * x + self.d * y + self.ty,
+        ]
+    }
+
+    fn then(&self, inner: &Self) -> Self {
+        Self {
+            a: self.a * inner.a + self.c * inner.b,
+            b: self.b * inner.a + self.d * inner.b,
+            c: self.a * inner.c + self.c * inner.d,
+            d: self.b * inner.c + self.d * inner.d,
+            tx: self.a * inner.tx + self.c * inner.ty + self.tx,
+            ty: self.b * inner.tx + self.d * inner.ty + self.ty,
+        }
+    }
+
+    fn for_insert(
+        base_point: Vector3,
+        insert_point: Vector3,
+        sx: f64,
+        sy: f64,
+        rotation: f64,
+    ) -> Self {
+        let (sin_r, cos_r) = rotation.sin_cos();
+        let a = sx * cos_r;
+        let b = sx * sin_r;
+        let c = -sy * sin_r;
+        let d = sy * cos_r;
+        let tx = insert_point.x - (a * base_point.x + c * base_point.y);
+        let ty = insert_point.y - (b * base_point.x + d * base_point.y);
+        Self { a, b, c, d, tx, ty }
+    }
+}
+
+struct PdfViewport {
+    min_x: f64,
+    min_y: f64,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+    scale_mm_per_unit: f64,
+    page_w_mm: f64,
+    page_h_mm: f64,
+    plotted_min_mm: [f64; 2],
+    plotted_max_mm: [f64; 2],
+    has_plotted: bool,
+}
+
+impl PdfViewport {
+    fn new(
+        bounds: &Bounds3D,
+        page_w_mm: f64,
+        page_h_mm: f64,
+        draw_left_mm: f64,
+        draw_right_mm: f64,
+        draw_bottom_mm: f64,
+        draw_top_mm: f64,
+    ) -> Self {
+        let span_x = (bounds.max[0] - bounds.min[0]).abs().max(1e-6);
+        let span_y = (bounds.max[1] - bounds.min[1]).abs().max(1e-6);
+        let avail_w = (draw_right_mm - draw_left_mm).max(1.0);
+        let avail_h = (draw_top_mm - draw_bottom_mm).max(1.0);
+        let scale = (avail_w / span_x).min(avail_h / span_y);
+        let draw_w = span_x * scale;
+        let draw_h = span_y * scale;
+        let offset_x_mm = draw_left_mm + (avail_w - draw_w) * 0.5;
+        let offset_y_mm = draw_bottom_mm + (avail_h - draw_h) * 0.5;
+        Self {
+            min_x: bounds.min[0],
+            min_y: bounds.min[1],
+            offset_x_mm,
+            offset_y_mm,
+            scale_mm_per_unit: scale,
+            page_w_mm,
+            page_h_mm,
+            plotted_min_mm: [f64::INFINITY, f64::INFINITY],
+            plotted_max_mm: [f64::NEG_INFINITY, f64::NEG_INFINITY],
+            has_plotted: false,
+        }
+    }
+
+    fn map_pt(&mut self, world: [f64; 2]) -> [f32; 2] {
+        let xmm = self.offset_x_mm + (world[0] - self.min_x) * self.scale_mm_per_unit;
+        let ymm = self.offset_y_mm + (world[1] - self.min_y) * self.scale_mm_per_unit;
+        if xmm.is_finite() && ymm.is_finite() {
+            self.has_plotted = true;
+            self.plotted_min_mm[0] = self.plotted_min_mm[0].min(xmm);
+            self.plotted_min_mm[1] = self.plotted_min_mm[1].min(ymm);
+            self.plotted_max_mm[0] = self.plotted_max_mm[0].max(xmm);
+            self.plotted_max_mm[1] = self.plotted_max_mm[1].max(ymm);
+        }
+        [(xmm * MM_TO_PT) as f32, (ymm * MM_TO_PT) as f32]
+    }
+
+    fn map_untracked(&self, xmm: f64, ymm: f64) -> [f32; 2] {
+        [(xmm * MM_TO_PT) as f32, (ymm * MM_TO_PT) as f32]
+    }
+
+    fn actual_margins_mm(&self, requested: &MarginsMm) -> MarginsMm {
+        if !self.has_plotted {
+            return requested.rounded();
+        }
+        MarginsMm {
+            left: round4(self.plotted_min_mm[0]),
+            right: round4(self.page_w_mm - self.plotted_max_mm[0]),
+            bottom: round4(self.plotted_min_mm[1]),
+            top: round4(self.page_h_mm - self.plotted_max_mm[1]),
+        }
+    }
+}
+
+struct AlphaRegistry {
+    by_pct: BTreeMap<u8, (String, Ref)>,
+    next_id: i32,
+}
+
+impl AlphaRegistry {
+    fn new(start_ref_id: i32) -> Self {
+        Self {
+            by_pct: BTreeMap::new(),
+            next_id: start_ref_id,
+        }
+    }
+
+    fn name_for(&mut self, alpha: f64) -> Option<String> {
+        let pct = (alpha.clamp(0.05, 1.0) * 100.0).round() as u8;
+        if pct >= 99 {
+            return None;
+        }
+        if let Some((name, _)) = self.by_pct.get(&pct) {
+            return Some(name.clone());
+        }
+        let name = format!("GS{pct}");
+        let r = Ref::new(self.next_id);
+        self.next_id += 1;
+        self.by_pct.insert(pct, (name.clone(), r));
+        Some(name)
+    }
+}
+
+/// Plot filtered entities of a `CadDocument` directly to a vector PDF byte buffer.
+pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, CadxError> {
+    opts.filter.validate()?;
+    if let Some(ref r) = opts.region {
+        r.validate()?;
+    }
+
+    let space_entities = collect_space_entities(doc, &opts.space)?;
+    let mut selected: Vec<&EntityType> = Vec::new();
+    let mut view_bounds: Option<Bounds3D> = None;
+
+    for ent in space_entities {
+        if !opts.include_hidden && !is_entity_visible(doc, ent, None) {
+            continue;
+        }
+        if !matches_filter(doc, ent, &opts.filter) {
+            continue;
+        }
+        let eb = entity_bounds(doc, ent);
+        if let Some(ref reg) = opts.region {
+            match eb {
+                Some(b) if reg.matches(&b) => {}
+                _ => continue,
+            }
+        }
+        if let Some(b) = eb {
+            match &mut view_bounds {
+                Some(acc) => acc.merge(&b),
+                None => view_bounds = Some(b),
+            }
+        }
+        selected.push(ent);
+    }
+
+    if let Some(ref reg) = opts.region {
+        if view_bounds.is_none() {
+            view_bounds = Some(Bounds3D {
+                min: [reg.min_x, reg.min_y, 0.0],
+                max: [reg.max_x, reg.max_y, 0.0],
+            });
+        }
+    }
+
+    let (resolved_paper, paper_source, dwg_std) = match opts.paper {
+        PaperSelection::Explicit(p) => (p, "explicit", None),
+        PaperSelection::Auto => match detect_dwg_plot_standard(doc, &opts.space) {
+            Some(std_cfg) => (std_cfg.paper, "dwg_layout", Some(std_cfg)),
+            None => (PaperSize::A0, "default_a0", None),
+        },
+    };
+
+    let (base_w, base_h) = resolved_paper.base_dimensions_mm();
+    let requested_orientation = match opts.orientation {
+        Orientation::Auto => dwg_std
+            .map(|s| s.orientation)
+            .unwrap_or(Orientation::Auto),
+        other => other,
+    };
+    let resolved_orientation = match requested_orientation {
+        Orientation::Portrait => Orientation::Portrait,
+        Orientation::Landscape => Orientation::Landscape,
+        Orientation::Auto => {
+            if let Some(ref b) = view_bounds {
+                let dx = (b.max[0] - b.min[0]).abs();
+                let dy = (b.max[1] - b.min[1]).abs();
+                if dx >= dy {
+                    Orientation::Landscape
+                } else {
+                    Orientation::Portrait
+                }
+            } else {
+                Orientation::Landscape
+            }
+        }
+    };
+
+    let (page_w_mm, page_h_mm) = match resolved_orientation {
+        Orientation::Landscape => (base_w.max(base_h), base_w.min(base_h)),
+        Orientation::Portrait | Orientation::Auto => (base_w.min(base_h), base_w.max(base_h)),
+    };
+
+    let margins = opts
+        .margins
+        .or_else(|| dwg_std.map(|s| s.margins))
+        .unwrap_or_else(|| resolved_paper.default_margins_abnt());
+    margins.validate(page_w_mm, page_h_mm)?;
+
+    let legend_items = build_legend_entries(doc, &selected, &opts.layer_descriptions, opts.monochrome);
+    let legend_public: Vec<PlotLegendEntry> =
+        legend_items.iter().map(|i| i.entry.clone()).collect();
+
+    let page_w_pt = (page_w_mm * MM_TO_PT) as f32;
+    let page_h_pt = (page_h_mm * MM_TO_PT) as f32;
+
+    let mut content = Content::new();
+    let mut alphas = AlphaRegistry::new(6);
+
+    // White page background rectangle so viewers render cleanly regardless of theme.
+    content.save_state();
+    content.set_fill_rgb(1.0, 1.0, 1.0);
+    content.rect(0.0, 0.0, page_w_pt, page_h_pt);
+    content.fill_nonzero();
+    content.restore_state();
+
+    let Some(bounds) = view_bounds else {
+        // Empty plot: optional frame + note
+        if opts.show_frame {
+            draw_frame(
+                &mut content,
+                page_w_mm,
+                page_h_mm,
+                &margins,
+                "empty drawing / zero matched entities",
+            );
+        }
+        let pdf_bytes = assemble_pdf(page_w_pt, page_h_pt, content, &alphas);
+        return Ok(PlotResult {
+            pdf_bytes,
+            entities_rendered: 0,
+            paper: resolved_paper.label(),
+            paper_source,
+            orientation: resolved_orientation.as_str().to_string(),
+            page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
+            requested_margins_mm: margins.rounded(),
+            actual_margins_mm: margins.rounded(),
+            margin_ok: true,
+            scale_mm_per_unit: 0.0,
+            bounds: None,
+            legend: legend_public,
+        });
+    };
+
+    let frame_avail_w = (page_w_mm - margins.left - margins.right).max(1.0);
+    let frame_avail_h = (page_h_mm - margins.top - margins.bottom).max(1.0);
+    let legend_strip = if opts.show_legend && !legend_items.is_empty() && frame_avail_w >= 140.0 {
+        let lw = (frame_avail_w * 0.22).clamp(44.0, 95.0);
+        let gap = 4.0;
+        Some((page_w_mm - margins.right - lw, lw, gap))
+    } else {
+        None
+    };
+
+    let draw_left_mm = margins.left;
+    let draw_bottom_mm = margins.bottom;
+    let draw_top_mm = page_h_mm - margins.top;
+    let draw_right_mm = match legend_strip {
+        Some((lx, _, gap)) => lx - gap,
+        None => page_w_mm - margins.right,
+    };
+
+    let mut vp = PdfViewport::new(
+        &bounds,
+        page_w_mm,
+        page_h_mm,
+        draw_left_mm,
+        draw_right_mm,
+        draw_bottom_mm,
+        draw_top_mm,
+    );
+
+    // Clip all CAD entities strictly inside the drawing box (excluding margin + legend strip).
+    let box_x0 = (draw_left_mm * MM_TO_PT) as f32;
+    let box_y0 = (draw_bottom_mm * MM_TO_PT) as f32;
+    let box_w = ((draw_right_mm - draw_left_mm) * MM_TO_PT) as f32;
+    let box_h = ((draw_top_mm - draw_bottom_mm) * MM_TO_PT) as f32;
+
+    content.save_state();
+    content.rect(box_x0, box_y0, box_w, box_h);
+    content.clip_nonzero();
+    content.end_path();
+    content.set_line_cap(LineCapStyle::RoundCap);
+    content.set_line_join(LineJoinStyle::RoundJoin);
+
+    let mut rendered = 0usize;
+    let mut visited = HashSet::new();
+    for ent in &selected {
+        rendered += plot_entity(
+            doc,
+            ent,
+            &Mat2D::identity(),
+            &mut vp,
+            None,
+            None,
+            opts.show_labels,
+            opts.include_hidden,
+            opts.monochrome,
+            0,
+            &mut visited,
+            &mut alphas,
+            &mut content,
+        );
+    }
+    content.restore_state();
+
+    if let Some((lx_mm, lw_mm, _)) = legend_strip {
+        draw_legend_panel(
+            &mut content,
+            lx_mm,
+            margins.bottom,
+            lw_mm,
+            frame_avail_h,
+            &legend_items,
+        );
+    }
+
+    if opts.show_frame {
+        let unit = unit_from_code(doc.header.insertion_units).symbol;
+        let title_prefix = opts
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("{t}  |  "))
+            .unwrap_or_default();
+        let footer = format!(
+            "{title_prefix}{} {} ({})  |  margins {:.0}/{:.0}/{:.0}/{:.0} mm  |  scale {:.3} mm/{unit}",
+            resolved_paper.label(),
+            resolved_orientation.as_str(),
+            paper_source,
+            margins.top,
+            margins.right,
+            margins.bottom,
+            margins.left,
+            vp.scale_mm_per_unit
+        );
+        draw_frame(&mut content, page_w_mm, page_h_mm, &margins, &footer);
+    }
+
+    let actual_margins = vp.actual_margins_mm(&margins);
+    let tol = 0.25;
+    let margin_ok = actual_margins.top >= margins.top - tol
+        && actual_margins.right >= margins.right - tol
+        && actual_margins.bottom >= margins.bottom - tol
+        && actual_margins.left >= margins.left - tol;
+
+    let pdf_bytes = assemble_pdf(page_w_pt, page_h_pt, content, &alphas);
+
+    Ok(PlotResult {
+        pdf_bytes,
+        entities_rendered: rendered,
+        paper: resolved_paper.label(),
+        paper_source,
+        orientation: resolved_orientation.as_str().to_string(),
+        page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
+        requested_margins_mm: margins.rounded(),
+        actual_margins_mm: actual_margins,
+        margin_ok,
+        scale_mm_per_unit: round4(vp.scale_mm_per_unit),
+        bounds: Some(bounds),
+        legend: legend_public,
+    })
+}
+
+struct LegendBuildItem {
+    entry: PlotLegendEntry,
+    rgb: [f32; 3],
+    is_fill: bool,
+}
+
+fn build_legend_entries(
+    doc: &CadDocument,
+    selected: &[&EntityType],
+    descriptions: &BTreeMap<String, String>,
+    monochrome: bool,
+) -> Vec<LegendBuildItem> {
+    struct Acc {
+        rgb: [f32; 3],
+        line_type: String,
+        entities: usize,
+        is_fill: bool,
+    }
+    let mut by_layer: BTreeMap<String, Acc> = BTreeMap::new();
+    for ent in selected {
+        let layer_name = ent.common().layer.clone();
+        let rgb = if monochrome {
+            [0.07, 0.08, 0.10]
+        } else {
+            resolve_entity_rgb(doc, ent, None, None)
+        };
+        let lt = effective_linetype(doc, ent, None).to_string();
+        let is_fill = matches!(ent, EntityType::Hatch(_) | EntityType::Solid(_));
+        let entry = by_layer.entry(layer_name).or_insert_with(|| Acc {
+            rgb,
+            line_type: lt,
+            entities: 0,
+            is_fill,
+        });
+        entry.entities += 1;
+        entry.is_fill |= is_fill;
+    }
+
+    let mut items: Vec<LegendBuildItem> = by_layer
+        .into_iter()
+        .map(|(layer, acc)| {
+            let color_hex = format!(
+                "#{:02x}{:02x}{:02x}",
+                (acc.rgb[0] * 255.0).round() as u8,
+                (acc.rgb[1] * 255.0).round() as u8,
+                (acc.rgb[2] * 255.0).round() as u8
+            );
+            let label = descriptions
+                .get(&layer)
+                .or_else(|| {
+                    descriptions
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&layer))
+                        .map(|(_, v)| v)
+                })
+                .cloned()
+                .unwrap_or_else(|| layer.replace('_', " "));
+            LegendBuildItem {
+                entry: PlotLegendEntry {
+                    layer,
+                    label,
+                    color_hex,
+                    line_type: acc.line_type,
+                    entities: acc.entities,
+                },
+                rgb: acc.rgb,
+                is_fill: acc.is_fill,
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.entry
+            .entities
+            .cmp(&a.entry.entities)
+            .then_with(|| a.entry.layer.cmp(&b.entry.layer))
+    });
+    items
+}
+
+fn draw_legend_panel(
+    content: &mut Content,
+    x_mm: f64,
+    y_mm: f64,
+    w_mm: f64,
+    h_mm: f64,
+    items: &[LegendBuildItem],
+) {
+    let x = (x_mm * MM_TO_PT) as f32;
+    let y = (y_mm * MM_TO_PT) as f32;
+    let w = (w_mm * MM_TO_PT) as f32;
+    let h = (h_mm * MM_TO_PT) as f32;
+
+    content.save_state();
+    // Panel frame
+    content.set_stroke_rgb(0.25, 0.29, 0.35);
+    content.set_line_width(0.6);
+    content.rect(x, y, w, h);
+    content.stroke();
+
+    // Header band
+    let header_h = (8.5 * MM_TO_PT) as f32;
+    content.set_fill_rgb(0.93, 0.95, 0.97);
+    content.rect(x, y + h - header_h, w, header_h);
+    content.fill_nonzero();
+
+    content.set_fill_rgb(0.10, 0.13, 0.18);
+    content.begin_text();
+    content.set_font(Name(b"F1"), 8.5);
+    content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + 6.0, y + h - header_h + 6.5]);
+    content.show(Str(&to_winansi_bytes("LEGENDA / LAYERS")));
+    content.end_text();
+
+    let row_h = (6.5 * MM_TO_PT) as f32;
+    let max_rows = (((h - header_h - 8.0) / row_h).floor() as usize).clamp(1, 32);
+    let shown = items.len().min(max_rows);
+    let max_label_chars = ((w_mm - 18.0) / 1.75).floor().max(12.0) as usize;
+
+    for (i, item) in items.iter().take(shown).enumerate() {
+        let row_y = y + h - header_h - ((i + 1) as f32) * row_h;
+        let sw_x = x + 6.0;
+        let sw_w = (7.0 * MM_TO_PT) as f32;
+        let sw_cy = row_y + row_h * 0.45;
+
+        if item.is_fill {
+            content.set_fill_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+            content.set_stroke_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+            content.set_line_width(0.6);
+            content.rect(sw_x, sw_cy - 3.5, sw_w, 7.0);
+            content.fill_nonzero_and_stroke();
+        } else {
+            content.save_state();
+            content.set_stroke_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+            content.set_line_width(1.6);
+            if let Some(d) = linetype_dash_pt(&item.entry.line_type) {
+                content.set_dash_pattern(d.iter().copied(), 0.0);
+            }
+            content.move_to(sw_x, sw_cy);
+            content.line_to(sw_x + sw_w, sw_cy);
+            content.stroke();
+            content.restore_state();
+        }
+
+        let mut text = format!("{} ({})", item.entry.label, item.entry.entities);
+        if text.chars().count() > max_label_chars {
+            text = text
+                .chars()
+                .take(max_label_chars.saturating_sub(3))
+                .collect::<String>()
+                + "...";
+        }
+        content.set_fill_rgb(0.12, 0.14, 0.18);
+        content.begin_text();
+        content.set_font(Name(b"F1"), 7.2);
+        content.set_text_matrix([1.0, 0.0, 0.0, 1.0, sw_x + sw_w + 5.0, row_y + 4.5]);
+        content.show(Str(&to_winansi_bytes(&text)));
+        content.end_text();
+    }
+
+    if items.len() > shown {
+        let rem = items.len() - shown;
+        let note_y = y + 6.0;
+        content.set_fill_rgb(0.35, 0.40, 0.46);
+        content.begin_text();
+        content.set_font(Name(b"F1"), 6.8);
+        content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + 6.0, note_y]);
+        content.show(Str(&to_winansi_bytes(&format!("+{rem} camada(s)"))));
+        content.end_text();
+    }
+
+    content.restore_state();
+}
+
+fn assemble_pdf(
+    page_w_pt: f32,
+    page_h_pt: f32,
+    content: Content,
+    alphas: &AlphaRegistry,
+) -> Vec<u8> {
+    let mut pdf = Pdf::new();
+    let catalog_id = Ref::new(1);
+    let pages_id = Ref::new(2);
+    let page_id = Ref::new(3);
+    let content_id = Ref::new(4);
+    let font_id = Ref::new(5);
+
+    pdf.catalog(catalog_id).pages(pages_id);
+    pdf.pages(pages_id).kids([page_id]).count(1);
+
+    {
+        let mut page = pdf.page(page_id);
+        page.media_box(Rect::new(0.0, 0.0, page_w_pt, page_h_pt));
+        page.parent(pages_id);
+        page.contents(content_id);
+        let mut resources = page.resources();
+        resources.fonts().pair(Name(b"F1"), font_id);
+        if !alphas.by_pct.is_empty() {
+            let mut ext = resources.ext_g_states();
+            for (name, gs_ref) in alphas.by_pct.values() {
+                ext.pair(Name(name.as_bytes()), *gs_ref);
+            }
+        }
+    }
+
+    pdf.type1_font(font_id)
+        .base_font(Name(b"Helvetica"))
+        .encoding_predefined(Name(b"WinAnsiEncoding"));
+
+    for (&pct, (_, gs_ref)) in &alphas.by_pct {
+        let a = (pct as f32) / 100.0;
+        pdf.ext_graphics(*gs_ref)
+            .non_stroking_alpha(a)
+            .stroking_alpha(a);
+    }
+
+    let bytes = content.finish();
+    pdf.stream(content_id, &bytes);
+    pdf.finish()
+}
+
+fn draw_frame(
+    content: &mut Content,
+    page_w_mm: f64,
+    page_h_mm: f64,
+    margins: &MarginsMm,
+    footer_text: &str,
+) {
+    let x0 = (margins.left * MM_TO_PT) as f32;
+    let y0 = (margins.bottom * MM_TO_PT) as f32;
+    let w = ((page_w_mm - margins.left - margins.right) * MM_TO_PT) as f32;
+    let h = ((page_h_mm - margins.top - margins.bottom) * MM_TO_PT) as f32;
+
+    content.save_state();
+    content.set_stroke_rgb(0.20, 0.23, 0.28);
+    content.set_line_width(0.6);
+    content.rect(x0, y0, w, h);
+    content.stroke();
+
+    // Small technical footer placed neatly below the margin box when bottom >= 6mm.
+    if margins.bottom >= 6.0 && !footer_text.is_empty() {
+        let winansi = to_winansi_bytes(footer_text);
+        let fy = ((margins.bottom - 4.5).max(2.0) * MM_TO_PT) as f32;
+        content.set_fill_rgb(0.28, 0.32, 0.38);
+        content.begin_text();
+        content.set_font(Name(b"F1"), 7.5);
+        content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x0, fy]);
+        content.show(Str(&winansi));
+        content.end_text();
+    }
+    content.restore_state();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plot_entity(
+    doc: &CadDocument,
+    entity: &EntityType,
+    xform: &Mat2D,
+    vp: &mut PdfViewport,
+    parent_layer: Option<&str>,
+    parent_rgb: Option<[f32; 3]>,
+    show_labels: bool,
+    include_hidden: bool,
+    monochrome: bool,
+    depth: usize,
+    visited: &mut HashSet<String>,
+    alphas: &mut AlphaRegistry,
+    content: &mut Content,
+) -> usize {
+    if !include_hidden && !is_entity_visible(doc, entity, parent_layer) {
+        return 0;
+    }
+
+    let rgb = if monochrome {
+        [0.07, 0.08, 0.10]
+    } else {
+        resolve_entity_rgb(doc, entity, parent_layer, parent_rgb)
+    };
+    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.18);
+    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.45, 3.0);
+    let opacity = effective_opacity(doc, entity, parent_layer);
+    let lt = effective_linetype(doc, entity, parent_layer);
+    let dash_pt = linetype_dash_pt(lt);
+
+    match entity {
+        EntityType::Line(line) => {
+            let p1 = vp.map_pt(xform.apply(line.start.x, line.start.y));
+            let p2 = vp.map_pt(xform.apply(line.end.x, line.end.y));
+            apply_stroke_style(content, alphas, rgb, lw_pt, opacity, dash_pt);
+            content.move_to(p1[0], p1[1]);
+            content.line_to(p2[0], p2[1]);
+            content.stroke();
+            content.restore_state();
+            1
+        }
+        EntityType::Circle(circle) => {
+            let steps = 48usize;
+            let mut pts = Vec::with_capacity(steps);
+            for i in 0..steps {
+                let a = 2.0 * PI * (i as f64) / (steps as f64);
+                let wx = circle.center.x + circle.radius * a.cos();
+                let wy = circle.center.y + circle.radius * a.sin();
+                pts.push(vp.map_pt(xform.apply(wx, wy)));
+            }
+            draw_polyline_pdf(content, alphas, &pts, true, rgb, lw_pt, opacity, dash_pt);
+            1
+        }
+        EntityType::Arc(arc) => {
+            let sweep = arc_sweep_radians(arc.start_angle, arc.end_angle);
+            let steps = ((sweep / (2.0 * PI)) * 36.0).ceil().clamp(6.0, 48.0) as usize;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let a = arc.start_angle + sweep * (i as f64) / (steps as f64);
+                let wx = arc.center.x + arc.radius * a.cos();
+                let wy = arc.center.y + arc.radius * a.sin();
+                pts.push(vp.map_pt(xform.apply(wx, wy)));
+            }
+            draw_polyline_pdf(content, alphas, &pts, false, rgb, lw_pt, opacity, dash_pt);
+            1
+        }
+        EntityType::Ellipse(ell) => {
+            let sweep = if ell.is_full() {
+                2.0 * PI
+            } else {
+                arc_sweep_radians(ell.start_parameter, ell.end_parameter)
+            };
+            let steps = 40usize;
+            let a_vec = ell.major_axis;
+            let b_len = ell.minor_axis_length();
+            let major_len = ell.major_axis_length().max(1e-12);
+            let ux = a_vec.x / major_len;
+            let uy = a_vec.y / major_len;
+            let bx = -uy * b_len;
+            let by = ux * b_len;
+
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let t = ell.start_parameter + sweep * (i as f64) / (steps as f64);
+                let wx = ell.center.x + a_vec.x * t.cos() + bx * t.sin();
+                let wy = ell.center.y + a_vec.y * t.cos() + by * t.sin();
+                pts.push(vp.map_pt(xform.apply(wx, wy)));
+            }
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                ell.is_full(),
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::LwPolyline(poly) => {
+            let raw: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.location.x, v.location.y], v.bulge))
+                .collect();
+            let pts = sample_bulge_poly_pdf(&raw, poly.is_closed, xform, vp);
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                poly.is_closed,
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::Polyline2D(poly) => {
+            let raw: Vec<([f64; 2], f64)> = poly
+                .vertices
+                .iter()
+                .map(|v| ([v.location.x, v.location.y], v.bulge))
+                .collect();
+            let pts = sample_bulge_poly_pdf(&raw, poly.flags.is_closed(), xform, vp);
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                poly.flags.is_closed(),
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::Polyline(poly) => {
+            let pts: Vec<[f32; 2]> = poly
+                .vertices
+                .iter()
+                .map(|v| vp.map_pt(xform.apply(v.location.x, v.location.y)))
+                .collect();
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                poly.flags.is_closed(),
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::Polyline3D(poly) => {
+            let pts: Vec<[f32; 2]> = poly
+                .vertices
+                .iter()
+                .map(|v| vp.map_pt(xform.apply(v.position.x, v.position.y)))
+                .collect();
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                poly.flags.closed,
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::Spline(spline) => {
+            let pts: Vec<[f32; 2]> = sample_spline_points(spline, 10)
+                .into_iter()
+                .map(|p| vp.map_pt(xform.apply(p.x, p.y)))
+                .collect();
+            draw_polyline_pdf(
+                content,
+                alphas,
+                &pts,
+                spline.flags.closed,
+                rgb,
+                lw_pt,
+                opacity,
+                dash_pt,
+            );
+            1
+        }
+        EntityType::Solid(s) => {
+            let pts = [
+                vp.map_pt(xform.apply(s.first_corner.x, s.first_corner.y)),
+                vp.map_pt(xform.apply(s.second_corner.x, s.second_corner.y)),
+                vp.map_pt(xform.apply(s.fourth_corner.x, s.fourth_corner.y)),
+                vp.map_pt(xform.apply(s.third_corner.x, s.third_corner.y)),
+            ];
+            draw_filled_polygon_pdf(content, alphas, &pts, rgb, 0.35 * opacity);
+            1
+        }
+        EntityType::Face3D(f) => {
+            let pts = [
+                vp.map_pt(xform.apply(f.first_corner.x, f.first_corner.y)),
+                vp.map_pt(xform.apply(f.second_corner.x, f.second_corner.y)),
+                vp.map_pt(xform.apply(f.third_corner.x, f.third_corner.y)),
+                vp.map_pt(xform.apply(f.fourth_corner.x, f.fourth_corner.y)),
+            ];
+            draw_filled_polygon_pdf(content, alphas, &pts, rgb, 0.25 * opacity);
+            1
+        }
+        EntityType::Hatch(hatch) => {
+            let fill_op = (0.30 * opacity).clamp(0.08, 0.85);
+            plot_hatch_pdf(hatch, xform, vp, rgb, fill_op, alphas, content);
+            1
+        }
+        EntityType::Text(t) if show_labels => {
+            let p = vp.map_pt(xform.apply(t.insertion_point.x, t.insertion_point.y));
+            let font_pt = ((t.height * vp.scale_mm_per_unit * MM_TO_PT) as f32).clamp(5.0, 26.0);
+            let rot = t.rotation;
+            draw_text_pdf(
+                content,
+                &t.value,
+                p,
+                font_pt,
+                rot,
+                rgb,
+                false,
+                [1.0, 1.0, 1.0],
+                AttachmentPoint::BottomLeft,
+            );
+            1
+        }
+        EntityType::MText(m) if show_labels => {
+            let p = vp.map_pt(xform.apply(m.insertion_point.x, m.insertion_point.y));
+            let font_pt = ((m.height * vp.scale_mm_per_unit * MM_TO_PT) as f32).clamp(5.5, 26.0);
+            let clean = strip_mtext_formatting(&m.value);
+            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
+            let mask_rgb = match m.background_color {
+                Color::Rgb { r, g, b } => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+                _ => [1.0, 1.0, 1.0],
+            };
+            let has_mask = m.background_fill_flags != 0;
+            let line_h = font_pt * 1.25;
+            let n_lines = lines.len().max(1) as f32;
+            let rot = (m.rotation).clamp(-2.0 * PI, 2.0 * PI);
+
+            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+            let block_w = max_chars * font_pt * 0.56 + 6.0;
+            let block_h = n_lines * line_h + 4.0;
+
+            let dx_block = match m.attachment_point {
+                AttachmentPoint::TopCenter
+                | AttachmentPoint::MiddleCenter
+                | AttachmentPoint::BottomCenter => -block_w * 0.5,
+                AttachmentPoint::TopRight
+                | AttachmentPoint::MiddleRight
+                | AttachmentPoint::BottomRight => -block_w,
+                _ => 0.0,
+            };
+            let dy_block = match m.attachment_point {
+                AttachmentPoint::TopLeft
+                | AttachmentPoint::TopCenter
+                | AttachmentPoint::TopRight => -block_h,
+                AttachmentPoint::MiddleLeft
+                | AttachmentPoint::MiddleCenter
+                | AttachmentPoint::MiddleRight => -block_h * 0.5,
+                _ => 0.0,
+            };
+
+            if has_mask && !lines.is_empty() {
+                content.save_state();
+                content.set_fill_rgb(mask_rgb[0], mask_rgb[1], mask_rgb[2]);
+                content.rect(p[0] + dx_block - 2.0, p[1] + dy_block, block_w + 4.0, block_h);
+                content.fill_nonzero();
+                content.restore_state();
+            }
+
+            for (idx, line) in lines.iter().enumerate() {
+                let y_line = p[1] + dy_block + block_h - 3.0 - ((idx as f32) + 0.85) * line_h;
+                let line_w = (line.chars().count() as f32) * font_pt * 0.54;
+                let x_line = match m.attachment_point {
+                    AttachmentPoint::TopCenter
+                    | AttachmentPoint::MiddleCenter
+                    | AttachmentPoint::BottomCenter => p[0] - line_w * 0.5,
+                    AttachmentPoint::TopRight
+                    | AttachmentPoint::MiddleRight
+                    | AttachmentPoint::BottomRight => p[0] - line_w,
+                    _ => p[0],
+                };
+                draw_text_pdf(
+                    content,
+                    line,
+                    [x_line, y_line],
+                    font_pt,
+                    rot,
+                    rgb,
+                    false,
+                    mask_rgb,
+                    AttachmentPoint::BottomLeft,
+                );
+            }
+            1
+        }
+        EntityType::Dimension(dim) => {
+            plot_dimension_pdf(dim, xform, vp, rgb, show_labels, alphas, content);
+            1
+        }
+        EntityType::Point(pt) => {
+            let p = vp.map_pt(xform.apply(pt.location.x, pt.location.y));
+            content.save_state();
+            content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+            content.rect(p[0] - 1.2, p[1] - 1.2, 2.4, 2.4);
+            content.fill_nonzero();
+            content.restore_state();
+            1
+        }
+        EntityType::Insert(ins) => {
+            if depth >= MAX_PLOT_BLOCK_DEPTH {
+                return 0;
+            }
+            let key = ins.block_name.to_ascii_lowercase();
+            if !visited.insert(key.clone()) {
+                return 0;
+            }
+            let base_point = doc
+                .block_records
+                .get(&ins.block_name)
+                .map(|br| br.base_point)
+                .unwrap_or_default();
+            let unit_scale = block_unit_scale(doc, &ins.block_name);
+            let ins_layer = effective_entity_layer(entity, parent_layer);
+
+            let mut count = 0usize;
+            for off in insert_instance_offsets(ins) {
+                let local = Mat2D::for_insert(
+                    base_point,
+                    off,
+                    ins.x_scale() * unit_scale,
+                    ins.y_scale() * unit_scale,
+                    ins.rotation,
+                );
+                let combined = xform.then(&local);
+                for child in doc.entities_in_block(&ins.block_name) {
+                    count += plot_entity(
+                        doc,
+                        child,
+                        &combined,
+                        vp,
+                        Some(ins_layer),
+                        Some(rgb),
+                        show_labels,
+                        include_hidden,
+                        monochrome,
+                        depth + 1,
+                        visited,
+                        alphas,
+                        content,
+                    );
+                }
+            }
+            visited.remove(&key);
+            if show_labels {
+                for attr in &ins.attributes {
+                    if attr.value.trim().is_empty() {
+                        continue;
+                    }
+                    let p = vp.map_pt(xform.apply(attr.insertion_point.x, attr.insertion_point.y));
+                    let clean = strip_mtext_formatting(&attr.value);
+                    draw_text_pdf(
+                        content,
+                        &clean,
+                        p,
+                        7.0,
+                        0.0,
+                        rgb,
+                        false,
+                        [1.0, 1.0, 1.0],
+                        AttachmentPoint::BottomLeft,
+                    );
+                }
+            }
+            count.max(1)
+        }
+        EntityType::Viewport(v) => {
+            if v.id == 1
+                || v.width <= 0.0
+                || v.height <= 0.0
+                || v.view_height <= 0.0
+                || depth >= MAX_PLOT_BLOCK_DEPTH
+            {
+                return 0;
+            }
+            let p_bl = vp.map_pt(xform.apply(v.center.x - 0.5 * v.width, v.center.y - 0.5 * v.height));
+            let p_tr = vp.map_pt(xform.apply(v.center.x + 0.5 * v.width, v.center.y + 0.5 * v.height));
+            let rx = p_bl[0].min(p_tr[0]);
+            let ry = p_bl[1].min(p_tr[1]);
+            let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
+            let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
+
+            apply_stroke_style(content, alphas, rgb, 0.55, opacity, dash_pt);
+            content.rect(rx, ry, rw, rh);
+            content.stroke();
+            content.restore_state();
+
+            let s = v.height / v.view_height;
+            let mcx = v.view_target.x + v.view_center.x;
+            let mcy = v.view_target.y + v.view_center.y;
+            let local = Mat2D {
+                a: s,
+                b: 0.0,
+                c: 0.0,
+                d: s,
+                tx: v.center.x - mcx * s,
+                ty: v.center.y - mcy * s,
+            };
+            let combined = xform.then(&local);
+
+            content.save_state();
+            content.rect(rx, ry, rw, rh);
+            content.clip_nonzero();
+            content.end_path();
+
+            let mut count = 0usize;
+            for model_ent in doc.model_space_entities() {
+                count += plot_entity(
+                    doc,
+                    model_ent,
+                    &combined,
+                    vp,
+                    None,
+                    None,
+                    show_labels,
+                    include_hidden,
+                    monochrome,
+                    depth + 1,
+                    visited,
+                    alphas,
+                    content,
+                );
+            }
+            content.restore_state();
+            count.max(1)
+        }
+        _ => {
+            let _ = vp.map_untracked(0.0, 0.0);
+            0
+        }
+    }
+}
+
+fn linetype_dash_pt(lt: &str) -> Option<&'static [f32]> {
+    match lt.trim().to_ascii_uppercase().as_str() {
+        "DASHED" => Some(&[6.0, 3.0]),
+        "HIDDEN" => Some(&[3.0, 2.5]),
+        "CENTER" => Some(&[10.0, 3.0, 2.5, 3.0]),
+        "DOTTED" | "DOT" => Some(&[1.5, 3.0]),
+        _ => None,
+    }
+}
+
+fn apply_stroke_style(
+    content: &mut Content,
+    alphas: &mut AlphaRegistry,
+    rgb: [f32; 3],
+    lw_pt: f32,
+    opacity: f64,
+    dash: Option<&[f32]>,
+) {
+    content.save_state();
+    content.set_stroke_rgb(rgb[0], rgb[1], rgb[2]);
+    content.set_line_width(lw_pt);
+    if let Some(gs) = alphas.name_for(opacity) {
+        content.set_parameters(Name(gs.as_bytes()));
+    }
+    if let Some(d) = dash {
+        content.set_dash_pattern(d.iter().copied(), 0.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_polyline_pdf(
+    content: &mut Content,
+    alphas: &mut AlphaRegistry,
+    pts: &[[f32; 2]],
+    closed: bool,
+    rgb: [f32; 3],
+    lw_pt: f32,
+    opacity: f64,
+    dash: Option<&[f32]>,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    apply_stroke_style(content, alphas, rgb, lw_pt, opacity, dash);
+    content.move_to(pts[0][0], pts[0][1]);
+    for pt in &pts[1..] {
+        content.line_to(pt[0], pt[1]);
+    }
+    if closed {
+        content.close_and_stroke();
+    } else {
+        content.stroke();
+    }
+    content.restore_state();
+}
+
+fn draw_filled_polygon_pdf(
+    content: &mut Content,
+    alphas: &mut AlphaRegistry,
+    pts: &[[f32; 2]],
+    rgb: [f32; 3],
+    opacity: f64,
+) {
+    if pts.len() < 3 {
+        return;
+    }
+    content.save_state();
+    content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+    content.set_stroke_rgb(rgb[0], rgb[1], rgb[2]);
+    content.set_line_width(0.5);
+    if let Some(gs) = alphas.name_for(opacity) {
+        content.set_parameters(Name(gs.as_bytes()));
+    }
+    content.move_to(pts[0][0], pts[0][1]);
+    for pt in &pts[1..] {
+        content.line_to(pt[0], pt[1]);
+    }
+    content.close_fill_nonzero_and_stroke();
+    content.restore_state();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_pdf(
+    content: &mut Content,
+    text: &str,
+    pos: [f32; 2],
+    font_pt: f32,
+    rot_rad: f64,
+    rgb: [f32; 3],
+    _bg_mask: bool,
+    _mask_rgb: [f32; 3],
+    _attach: AttachmentPoint,
+) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let bytes = to_winansi_bytes(trimmed);
+    let (sin_r, cos_r) = (rot_rad as f32).sin_cos();
+    content.save_state();
+    content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+    content.begin_text();
+    content.set_font(Name(b"F1"), font_pt);
+    content.set_text_matrix([cos_r, sin_r, -sin_r, cos_r, pos[0], pos[1]]);
+    content.show(Str(&bytes));
+    content.end_text();
+    content.restore_state();
+}
+
+fn sample_bulge_poly_pdf(
+    pts: &[([f64; 2], f64)],
+    closed: bool,
+    xform: &Mat2D,
+    vp: &mut PdfViewport,
+) -> Vec<[f32; 2]> {
+    let n = pts.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n + 8);
+    out.push(vp.map_pt(xform.apply(pts[0].0[0], pts[0].0[1])));
+    let count = if closed { n } else { n - 1 };
+    for i in 0..count {
+        let (p1, bulge) = pts[i];
+        let (p2, _) = pts[(i + 1) % n];
+        if bulge.abs() <= 1e-12 {
+            if !closed || i + 1 < n {
+                out.push(vp.map_pt(xform.apply(p2[0], p2[1])));
+            }
+        } else {
+            let sampled = sample_bulge_segment(p1, p2, bulge, 12);
+            let skip_last = closed && i + 1 == n;
+            let len = sampled.len();
+            for (idx, sp) in sampled.into_iter().enumerate().skip(1) {
+                if skip_last && idx + 1 == len {
+                    continue;
+                }
+                out.push(vp.map_pt(xform.apply(sp[0], sp[1])));
+            }
+        }
+    }
+    out
+}
+
+fn plot_hatch_pdf(
+    hatch: &Hatch,
+    xform: &Mat2D,
+    vp: &mut PdfViewport,
+    rgb: [f32; 3],
+    opacity: f64,
+    alphas: &mut AlphaRegistry,
+    content: &mut Content,
+) {
+    for path in &hatch.paths {
+        for edge in &path.edges {
+            match edge {
+                BoundaryEdge::Polyline(pe) => {
+                    let raw: Vec<([f64; 2], f64)> =
+                        pe.vertices.iter().map(|v| ([v.x, v.y], v.z)).collect();
+                    let pts = sample_bulge_poly_pdf(&raw, pe.is_closed, xform, vp);
+                    draw_filled_polygon_pdf(content, alphas, &pts, rgb, opacity);
+                }
+                BoundaryEdge::Line(le) => {
+                    let p1 = vp.map_pt(xform.apply(le.start.x, le.start.y));
+                    let p2 = vp.map_pt(xform.apply(le.end.x, le.end.y));
+                    apply_stroke_style(content, alphas, rgb, 0.5, opacity, None);
+                    content.move_to(p1[0], p1[1]);
+                    content.line_to(p2[0], p2[1]);
+                    content.stroke();
+                    content.restore_state();
+                }
+                BoundaryEdge::CircularArc(ae) => {
+                    let sweep = arc_sweep_radians(ae.start_angle, ae.end_angle);
+                    let steps = 20usize;
+                    let mut pts = Vec::with_capacity(steps + 1);
+                    for i in 0..=steps {
+                        let a = ae.start_angle + sweep * (i as f64) / (steps as f64);
+                        let wx = ae.center.x + ae.radius * a.cos();
+                        let wy = ae.center.y + ae.radius * a.sin();
+                        pts.push(vp.map_pt(xform.apply(wx, wy)));
+                    }
+                    draw_polyline_pdf(content, alphas, &pts, false, rgb, 0.5, opacity, None);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn plot_dimension_pdf(
+    dim: &Dimension,
+    xform: &Mat2D,
+    vp: &mut PdfViewport,
+    rgb: [f32; 3],
+    show_labels: bool,
+    alphas: &mut AlphaRegistry,
+    content: &mut Content,
+) {
+    let base = dim.base();
+    let (p1, p2) = match dim {
+        Dimension::Aligned(d) => (d.first_point, d.second_point),
+        Dimension::Linear(d) => (d.first_point, d.second_point),
+        _ => (base.definition_point, base.text_middle_point),
+    };
+    let s1 = vp.map_pt(xform.apply(p1.x, p1.y));
+    let s2 = vp.map_pt(xform.apply(p2.x, p2.y));
+    let mid = vp.map_pt(xform.apply(base.text_middle_point.x, base.text_middle_point.y));
+    draw_polyline_pdf(
+        content,
+        alphas,
+        &[s1, s2],
+        false,
+        rgb,
+        0.55,
+        1.0,
+        Some(&[4.0, 2.0]),
+    );
+    if show_labels {
+        let lbl = base
+            .user_text
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(strip_mtext_formatting)
+            .unwrap_or_else(|| format!("{}", round4(base.actual_measurement)));
+        draw_text_pdf(
+            content,
+            &lbl,
+            mid,
+            7.0,
+            0.0,
+            rgb,
+            false,
+            [1.0, 1.0, 1.0],
+            AttachmentPoint::BottomCenter,
+        );
+    }
+}
+
+fn resolve_entity_rgb(
+    doc: &CadDocument,
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+    parent_rgb: Option<[f32; 3]>,
+) -> [f32; 3] {
+    match entity.common().color {
+        Color::Rgb { r, g, b } => [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+        Color::Index(idx) => aci_to_pdf_rgb(idx),
+        Color::ByBlock => parent_rgb.unwrap_or_else(|| aci_to_pdf_rgb(7)),
+        Color::ByLayer | Color::None => {
+            let eff_layer = effective_entity_layer(entity, parent_layer);
+            if let Some(layer) = doc.layers.get(eff_layer) {
+                match layer.color {
+                    Color::Rgb { r, g, b } => {
+                        [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+                    }
+                    Color::Index(idx) => aci_to_pdf_rgb(idx),
+                    _ => aci_to_pdf_rgb(7),
+                }
+            } else {
+                aci_to_pdf_rgb(7)
+            }
+        }
+    }
+}
+
+fn aci_to_pdf_rgb(idx: u8) -> [f32; 3] {
+    match idx {
+        1 => [0.85, 0.14, 0.14],
+        2 => [0.72, 0.52, 0.04],
+        3 => [0.11, 0.54, 0.23],
+        4 => [0.00, 0.54, 0.54],
+        5 => [0.18, 0.38, 0.85],
+        6 => [0.68, 0.22, 0.78],
+        // ACI 7 (AutoCAD white/black) prints as dark technical ink on white paper
+        7 => [0.07, 0.09, 0.12],
+        8 => [0.46, 0.50, 0.55],
+        9 => [0.62, 0.66, 0.71],
+        n => {
+            let hue = ((n as f64) * 37.0) % 360.0;
+            let (r, g, b) = hsl_to_rgb(hue, 0.68, 0.42);
+            [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+        }
+    }
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r1, g1, b1) = match (h / 60.0).floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        ((r1 + m) * 255.0).round() as u8,
+        ((g1 + m) * 255.0).round() as u8,
+        ((b1 + m) * 255.0).round() as u8,
+    )
+}
+
+fn to_winansi_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for ch in s.chars() {
+        let code = ch as u32;
+        if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+            out.push(code as u8);
+        } else {
+            match ch {
+                '€' => out.push(0x80),
+                '–' => out.push(0x96),
+                '—' => out.push(0x97),
+                '‘' => out.push(0x91),
+                '’' => out.push(0x92),
+                '“' => out.push(0x93),
+                '”' => out.push(0x94),
+                '•' => out.push(0x95),
+                '\n' | '\r' | '\t' => out.push(b' '),
+                _ => out.push(b'?'),
+            }
+        }
+    }
+    out
+}
