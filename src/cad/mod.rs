@@ -1,6 +1,10 @@
+pub mod arch;
+pub mod block_library;
 pub mod cache;
+pub mod furniture;
 pub mod geometry;
 pub mod io;
+pub mod locale;
 pub mod ops;
 pub mod parcel;
 pub mod pdf_ref;

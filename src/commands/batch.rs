@@ -309,6 +309,8 @@ fn execute_one(path: &Path, req: &BatchRequest) -> BatchItemResult {
                         layer_descriptions: Default::default(),
                         include_hidden: false,
                         monochrome: req.monochrome,
+                        style: None,
+                        locale: None,
                         title: None,
                         overwrite: req.overwrite,
                         strict: req.strict,

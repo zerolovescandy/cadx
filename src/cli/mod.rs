@@ -341,6 +341,12 @@ pub struct RenderArgs {
     /// Render vectors and text in dark monochrome ink
     #[arg(long)]
     pub monochrome: bool,
+    /// Visual style: color, monochrome, or architectural (gray walls + terracotta dims)
+    #[arg(long)]
+    pub style: Option<String>,
+    /// Regional typography locale (e.g. pt-BR, en-CA, fr-CA, en-US, es)
+    #[arg(long)]
+    pub locale: Option<String>,
     /// Allow overwriting an existing output file
     #[arg(long)]
     pub overwrite: bool,
@@ -462,6 +468,12 @@ pub struct PlotArgs {
     /// Plot all vectors and text in dark monochrome ink
     #[arg(long)]
     pub monochrome: bool,
+    /// Plot style: color, monochrome, or architectural (gray walls + terracotta dims)
+    #[arg(long)]
+    pub style: Option<String>,
+    /// Regional typography locale (e.g. pt-BR, en-CA, fr-CA, en-US, es)
+    #[arg(long)]
+    pub locale: Option<String>,
     /// Disable the paper margin frame and scale footer
     #[arg(long)]
     pub no_frame: bool,
@@ -959,6 +971,8 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 show_labels: !args.no_labels,
                 include_hidden: args.include_hidden,
                 monochrome: args.monochrome,
+                style: args.style,
+                locale: args.locale,
                 strict: args.strict,
             };
             let resp = preview::run(&req)?;
@@ -1033,6 +1047,8 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 layer_descriptions: parse_layer_descs(args.layer_descs)?,
                 include_hidden: args.include_hidden,
                 monochrome: args.monochrome,
+                style: args.style,
+                locale: args.locale,
                 title: args.title,
                 overwrite: args.overwrite,
                 strict: args.strict,

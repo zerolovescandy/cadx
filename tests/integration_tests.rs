@@ -756,6 +756,8 @@ fn advanced_ops_hatch_dimension_attrib_array_explode_purge_diff_convert_preview(
         show_labels: true,
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         strict: false,
     })
     .unwrap();
@@ -1123,6 +1125,8 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_labels: false,
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         strict: false,
     })
     .unwrap();
@@ -1147,6 +1151,8 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_labels: false,
         include_hidden: true,
         monochrome: false,
+        style: None,
+        locale: None,
         strict: false,
     })
     .unwrap();
@@ -1293,6 +1299,8 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         show_labels: true,
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         strict: false,
     })
     .unwrap();
@@ -1787,6 +1795,8 @@ fn styling_sha256_and_include_geometry_roundtrip() {
             show_labels: true,
             include_hidden: false,
             monochrome: false,
+            style: None,
+            locale: None,
             strict: false,
         })
         .unwrap();
@@ -2048,6 +2058,8 @@ fn native_vector_pdf_plot_a3_20mm_and_a1_40mm_and_batch() {
         layer_descriptions: BTreeMap::new(),
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: Some("Projeto A3".to_string()),
         overwrite: false,
         strict: false,
@@ -2083,6 +2095,8 @@ fn native_vector_pdf_plot_a3_20mm_and_a1_40mm_and_batch() {
         layer_descriptions: BTreeMap::new(),
         include_hidden: false,
         monochrome: true,
+        style: None,
+        locale: None,
         title: Some("Projeto A1".to_string()),
         overwrite: false,
         strict: false,
@@ -2281,6 +2295,7 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
                 attachment: None,
                 background_mask: true,
                 text_frame: true,
+                locale: None,
             },
         ],
     })
@@ -2512,6 +2527,7 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
                 attachment: None,
                 background_mask: true,
                 text_frame: false,
+                locale: None,
             },
         ],
     })
@@ -2539,6 +2555,8 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
         layer_descriptions: descs.clone(),
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: Some("Projeto Arquitetonico".to_string()),
         overwrite: false,
         strict: false,
@@ -2624,6 +2642,8 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
         layer_descriptions: descs,
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: None,
         overwrite: false,
         strict: false,
@@ -2694,6 +2714,7 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
                 attachment: None,
                 background_mask: true,
                 text_frame: false,
+                locale: None,
             },
             CadOp::ConfigureLayout {
                 layout_name: Some("Prancha A0".to_string()),
@@ -2709,6 +2730,20 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
                 author: Some("Eng. Teste".to_string()),
                 sheet: Some("PR-01/01".to_string()),
                 date: Some("2026-12-10".to_string()),
+                client: None,
+                address: None,
+                registration: None,
+                discipline: None,
+                phase: None,
+                revision: None,
+                office: None,
+                area_table_layers: vec![],
+                area_table_title: None,
+                sheet_template: "executive".to_string(),
+                locale: None,
+                include_legend_box: false,
+                notes: vec![],
+                revisions: vec![],
                 draw_frame: true,
                 draw_title_block: true,
                 create_viewport: true,
@@ -2773,6 +2808,8 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
         layer_descriptions: BTreeMap::new(),
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: None,
         overwrite: false,
         strict: false,
@@ -2941,6 +2978,7 @@ fn verify_gate_catches_violations_and_passes_clean_abnt_project() {
                 attachment: None,
                 background_mask: true,
                 text_frame: false,
+                locale: None,
             },
             CadOp::ConfigureLayout {
                 layout_name: Some("Layout1".to_string()),
@@ -2956,6 +2994,20 @@ fn verify_gate_catches_violations_and_passes_clean_abnt_project() {
                 author: None,
                 sheet: None,
                 date: None,
+                client: None,
+                address: None,
+                registration: None,
+                discipline: None,
+                phase: None,
+                revision: None,
+                office: None,
+                area_table_layers: vec![],
+                area_table_title: None,
+                sheet_template: "executive".to_string(),
+                locale: None,
+                include_legend_box: false,
+                notes: vec![],
+                revisions: vec![],
                 draw_frame: true,
                 draw_title_block: true,
                 create_viewport: true,
@@ -2981,6 +3033,8 @@ fn verify_gate_catches_violations_and_passes_clean_abnt_project() {
         layer_descriptions: BTreeMap::new(),
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: None,
         overwrite: false,
         strict: false,
@@ -3090,6 +3144,8 @@ fn pdf_ref_extracts_texts_vectors_and_classifies_semantic_layers() {
         layer_descriptions: descs,
         include_hidden: false,
         monochrome: false,
+        style: None,
+        locale: None,
         title: None,
         overwrite: false,
         strict: false,
@@ -3180,6 +3236,7 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
                 attachment: Some("middle_center".to_string()),
                 background_mask: true,
                 text_frame: false,
+                locale: None,
             },
             CadOp::AddDimension {
                 layer: Some("ARQ-COTA".to_string()),
@@ -3215,6 +3272,20 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
                 author: Some("Eng. Teste".to_string()),
                 sheet: Some("01/01".to_string()),
                 date: Some("2026-12-10".to_string()),
+                client: None,
+                address: None,
+                registration: None,
+                discipline: None,
+                phase: None,
+                revision: None,
+                office: None,
+                area_table_layers: vec![],
+                area_table_title: None,
+                sheet_template: "executive".to_string(),
+                locale: None,
+                include_legend_box: false,
+                notes: vec![],
+                revisions: vec![],
                 draw_frame: true,
                 draw_title_block: true,
                 create_viewport: true,
@@ -3294,6 +3365,8 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
         show_labels: true,
         include_hidden: false,
         monochrome: true,
+        style: None,
+        locale: None,
         strict: false,
     })
     .unwrap();
@@ -3324,6 +3397,8 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
         layer_descriptions: BTreeMap::new(),
         include_hidden: false,
         monochrome: true,
+        style: None,
+        locale: None,
         title: None,
         overwrite: true,
         strict: false,
@@ -3355,4 +3430,928 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
     assert!(ver.passed, "failed checks: {:?}", ver.failed_checks);
     assert!(ver.margin_ok);
     assert!(ver.actual_margins_mm.left >= 24.9 && ver.actual_margins_mm.left <= 25.1);
+}
+
+#[test]
+fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_sheet() {
+    use cadx::cad::arch::{OpeningInput, OpeningKind, WallSegmentInput};
+
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("nbr6492.dxf");
+    let pdf_path = dir.path().join("nbr6492.pdf");
+    let png_path = dir.path().join("nbr6492.png");
+
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: false,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "ARQ-PISO".to_string(),
+                color: Some(ColorInput::Index(8)),
+                line_weight: Some(LineWeightInput::Mm(0.13)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-VEGETACAO".to_string(),
+                color: Some(ColorInput::Index(3)),
+                line_weight: Some(LineWeightInput::Mm(0.13)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-PISO-HACH".to_string(),
+                color: Some(ColorInput::Index(9)),
+                line_weight: Some(LineWeightInput::Mm(0.09)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-VEGETACAO-HACH".to_string(),
+                color: Some(ColorInput::Index(9)),
+                line_weight: Some(LineWeightInput::Mm(0.09)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-PROJECAO".to_string(),
+                color: Some(ColorInput::Index(8)),
+                line_weight: Some(LineWeightInput::Mm(0.20)),
+                line_type: Some("DASHED".to_string()),
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-PISO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([0.0, 0.0]),
+                width: 5.0,
+                height: 4.0,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-PISO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([5.15, 0.0]),
+                width: 3.5,
+                height: 4.0,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-PISO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([-2.15, 0.0]),
+                width: 2.0,
+                height: 4.0,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-VEGETACAO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([0.15, 4.15]),
+                width: 8.5,
+                height: 3.0,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddHatch {
+                layer: Some("ARQ-PISO-HACH".to_string()),
+                color: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([-2.15, 0.0]),
+                    PolyPointInput::P2([-0.15, 0.0]),
+                    PolyPointInput::P2([-0.15, 4.0]),
+                    PolyPointInput::P2([-2.15, 4.0]),
+                ],
+                holes: vec![],
+                pattern: Some("NET".to_string()),
+                scale: 0.4,
+                angle_deg: 0.0,
+            },
+            CadOp::AddHatch {
+                layer: Some("ARQ-VEGETACAO-HACH".to_string()),
+                color: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([0.15, 4.15]),
+                    PolyPointInput::P2([8.65, 4.15]),
+                    PolyPointInput::P2([8.65, 7.15]),
+                    PolyPointInput::P2([0.15, 7.15]),
+                ],
+                holes: vec![],
+                pattern: Some("GRASS".to_string()),
+                scale: 0.7,
+                angle_deg: 0.0,
+            },
+            CadOp::AddWalls {
+                segments: vec![
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, -0.075]),
+                        end: PointInput::P2([8.725, -0.075]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, 4.075]),
+                        end: PointInput::P2([8.725, 4.075]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, -0.075]),
+                        end: PointInput::P2([-0.075, 4.075]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([8.725, -0.075]),
+                        end: PointInput::P2([8.725, 4.075]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([5.075, -0.075]),
+                        end: PointInput::P2([5.075, 4.075]),
+                        thickness: None,
+                    },
+                ],
+                openings: vec![
+                    OpeningInput {
+                        kind: OpeningKind::Door,
+                        center: PointInput::P2([1.25, -0.075]),
+                        width: 0.90,
+                        angle_deg: 0.0,
+                        thickness: None,
+                        swing_side: 1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("P1".to_string()),
+                        opening_height: Some(2.10),
+                        sill_height: None,
+                        show_label: true,
+                    },
+                    OpeningInput {
+                        kind: OpeningKind::Window,
+                        center: PointInput::P2([3.55, -0.075]),
+                        width: 1.50,
+                        angle_deg: 0.0,
+                        thickness: None,
+                        swing_side: 1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("J1".to_string()),
+                        opening_height: Some(1.20),
+                        sill_height: Some(1.00),
+                        show_label: true,
+                    },
+                    OpeningInput {
+                        kind: OpeningKind::Door,
+                        center: PointInput::P2([-0.075, 2.00]),
+                        width: 1.20,
+                        angle_deg: 90.0,
+                        thickness: None,
+                        swing_side: -1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("P2".to_string()),
+                        opening_height: Some(2.10),
+                        sill_height: None,
+                        show_label: true,
+                    },
+                    OpeningInput {
+                        kind: OpeningKind::Door,
+                        center: PointInput::P2([5.075, 1.10]),
+                        width: 0.80,
+                        angle_deg: 90.0,
+                        thickness: None,
+                        swing_side: -1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("P3".to_string()),
+                        opening_height: Some(2.10),
+                        sill_height: None,
+                        show_label: true,
+                    },
+                    OpeningInput {
+                        kind: OpeningKind::Window,
+                        center: PointInput::P2([6.90, -0.075]),
+                        width: 1.20,
+                        angle_deg: 0.0,
+                        thickness: None,
+                        swing_side: 1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("J2".to_string()),
+                        opening_height: Some(1.20),
+                        sill_height: Some(1.00),
+                        show_label: true,
+                    },
+                ],
+                thickness: 0.15,
+                wall_layer: "ARQ-PAREDE".to_string(),
+                hatch_layer: "ARQ-ALVENARIA-HACH".to_string(),
+                esquadria_layer: "ARQ-ESQUADRIA".to_string(),
+                soleira_layer: "ARQ-SOLEIRA".to_string(),
+                wall_style: "ansi31".to_string(),
+                hatch_pattern: "ANSI31".to_string(),
+                hatch_scale: 0.40,
+                hatch_angle_deg: 45.0,
+                locale: None,
+                space: None,
+            },
+            CadOp::AddShrub {
+                center: PointInput::P2([1.05, 6.25]),
+                radius: 0.55,
+                style: "architectural".to_string(),
+                layer: "ARQ-PAISAGISMO".to_string(),
+                space: None,
+            },
+            CadOp::AddLevelMark {
+                position: PointInput::P2([3.80, 3.35]),
+                elevation: "+0.15".to_string(),
+                radius: 0.14,
+                locale: None,
+                layer: "ARQ-SIMBOLO".to_string(),
+                space: None,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: None,
+                points: Some(vec![
+                    PolyPointInput::P2([0.0, 0.0]),
+                    PolyPointInput::P2([5.0, 0.0]),
+                    PolyPointInput::P2([5.0, 4.0]),
+                    PolyPointInput::P2([0.0, 4.0]),
+                ]),
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("SALA".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.22,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+                locale: None,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: None,
+                points: Some(vec![
+                    PolyPointInput::P2([5.15, 0.0]),
+                    PolyPointInput::P2([8.65, 0.0]),
+                    PolyPointInput::P2([8.65, 4.0]),
+                    PolyPointInput::P2([5.15, 4.0]),
+                ]),
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("QUARTO".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.22,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+                locale: None,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: None,
+                points: Some(vec![
+                    PolyPointInput::P2([-2.15, 0.0]),
+                    PolyPointInput::P2([-0.15, 0.0]),
+                    PolyPointInput::P2([-0.15, 4.0]),
+                    PolyPointInput::P2([-2.15, 4.0]),
+                ]),
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("VARANDA\\PCOBERTA".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.22,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+                locale: None,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: Some("ARQ-VEGETACAO".to_string()),
+                points: None,
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("VEGETACAO".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.22,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+                locale: None,
+            },
+            CadOp::AddDimension {
+                layer: Some("ARQ-COTA".to_string()),
+                color: None,
+                space: None,
+                start: PointInput::P2([-2.15, -0.15]),
+                end: PointInput::P2([8.80, -0.15]),
+                offset: -1.55,
+                kind: cadx::cad::ops::DimKind::Horizontal,
+                text_override: None,
+            },
+            CadOp::AddNorthArrow {
+                position: PointInput::P2([-1.25, 5.90]),
+                radius: 0.55,
+                rotation_deg: 0.0,
+                style: "architectural".to_string(),
+                layer: "ARQ-SIMBOLO".to_string(),
+                space: None,
+            },
+            CadOp::AddEntryArrow {
+                position: PointInput::P2([1.25, -0.28]),
+                angle_deg: 90.0,
+                size: 0.45,
+                label: Some("ACESSO".to_string()),
+                layer: "ARQ-SIMBOLO".to_string(),
+                space: None,
+            },
+            CadOp::AddViewTitle {
+                position: PointInput::P2([-2.15, -2.65]),
+                title: "PLANTA BAIXA".to_string(),
+                scale_label: "ESCALA 1:50".to_string(),
+                number: "01".to_string(),
+                subtitle: None,
+                show_circle: true,
+                layer: "ARQ-TEXTO".to_string(),
+                height: 0.28,
+                space: None,
+            },
+            CadOp::ConfigureLayout {
+                layout_name: Some("Prancha A2".to_string()),
+                paper: Some("auto".to_string()),
+                orientation: Some("landscape".to_string()),
+                margin_left_mm: Some(25.0),
+                margin_top_mm: Some(10.0),
+                margin_right_mm: Some(10.0),
+                margin_bottom_mm: Some(10.0),
+                scale: Some("1:50".to_string()),
+                project: Some("Residencia Terrea".to_string()),
+                title: Some("Planta Baixa NBR 6492".to_string()),
+                author: Some("Eng. Teste".to_string()),
+                sheet: Some("ARQ-01/01".to_string()),
+                date: Some("2026-12-10".to_string()),
+                client: Some("Cliente Teste".to_string()),
+                address: Some("Lote 01".to_string()),
+                registration: Some("CAU A00000-0".to_string()),
+                discipline: Some("ARQ".to_string()),
+                phase: Some("PROJETO EXECUTIVO".to_string()),
+                revision: Some("R00".to_string()),
+                office: None,
+                area_table_layers: vec!["ARQ-PISO".to_string(), "ARQ-VEGETACAO".to_string()],
+                area_table_title: Some("QUADRO DE AREAS".to_string()),
+                sheet_template: "executive".to_string(),
+                locale: None,
+                include_legend_box: false,
+                notes: vec![],
+                revisions: vec![],
+                draw_frame: true,
+                draw_title_block: true,
+                create_viewport: true,
+            },
+        ],
+    })
+    .unwrap();
+
+    let insp = inspect::run(&inspect::InspectRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::All,
+        audit: true,
+        strict: false,
+        recover: false,
+        max_layers: 50,
+        max_blocks: 50,
+        include_system_blocks: false,
+    })
+    .unwrap();
+    let sheet = insp
+        .layouts_detail
+        .iter()
+        .find(|l| l.name == "Prancha A2")
+        .unwrap();
+    assert_eq!(sheet.paper_width_mm, Some(594.0));
+    assert_eq!(sheet.paper_height_mm, Some(420.0));
+
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path.clone(),
+        output: pdf_path.clone(),
+        png_output: Some(png_path.clone()),
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        space: SpaceSelector::parse("layout:Prancha A2").unwrap(),
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: false,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: true,
+        style: None,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 1600,
+        preview_height: 1131,
+    })
+    .unwrap();
+    assert_eq!(plotted.paper, "A2");
+    assert!(plotted.margin_ok);
+    assert!((plotted.scale_mm_per_unit - 1.0).abs() < 1e-4);
+    assert!(png_path.exists());
+
+    let ver = verify::run(&verify::VerifyRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::All,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        pdf_path: Some(pdf_path),
+        gap_tolerance: 5.0,
+        include_audit: true,
+        strict: false,
+    })
+    .unwrap();
+    assert!(ver.passed, "failed checks: {:?}", ver.failed_checks);
+    assert!(ver.margin_ok);
+    assert_eq!(ver.verified_area_labels, 4);
+    assert!(cadx::mcp::CADX_MCP_INSTRUCTIONS.contains("PRE-PROJECT ARCHITECTURAL BRIEFING"));
+    assert!(cadx::mcp::CADX_MCP_INSTRUCTIONS.contains("set_locale"));
+    assert!(cadx::mcp::CADX_MCP_INSTRUCTIONS.contains("add_scale_bar"));
+
+    let q_esq = query::run(&query::QueryRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::Model,
+        filter: EntityFilter {
+            layers: vec!["ARQ-ESQUADRIA".to_string()],
+            ..EntityFilter::default()
+        },
+        expand_blocks: false,
+        target_unit: Some("m".to_string()),
+        limit: 100,
+        strict: false,
+        include_geometry: false,
+    })
+    .unwrap();
+    let esq_texts: Vec<&str> = q_esq
+        .items
+        .iter()
+        .filter_map(|it| it.text.as_deref())
+        .collect();
+    assert!(esq_texts.iter().any(|t| t.contains("90x210")));
+    assert!(esq_texts.iter().any(|t| t.contains("150x120/100")));
+
+    let q_txt = query::run(&query::QueryRequest {
+        path: dxf_path,
+        space: SpaceSelector::parse("layout:Prancha A2").unwrap(),
+        filter: EntityFilter {
+            layers: vec!["PRANCHA-TEXTO".to_string()],
+            ..EntityFilter::default()
+        },
+        expand_blocks: false,
+        target_unit: Some("mm".to_string()),
+        limit: 100,
+        strict: false,
+        include_geometry: false,
+    })
+    .unwrap();
+    let table_texts: Vec<&str> = q_txt
+        .items
+        .iter()
+        .filter_map(|it| it.text.as_deref())
+        .collect();
+    assert!(table_texts.iter().any(|t| *t == "SALA"));
+    assert!(table_texts.iter().any(|t| *t == "QUARTO"));
+    assert!(table_texts.iter().any(|t| *t == "VARANDA COBERTA"));
+    assert!(table_texts.iter().any(|t| *t == "VEGETACAO"));
+    assert!(!table_texts.iter().any(|t| t.contains("90x210")));
+    assert!(!table_texts.iter().any(|t| *t == "+0.15"));
+}
+
+#[test]
+fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_sheet() {
+    use cadx::cad::arch::{OpeningInput, OpeningKind, RevisionEntry, WallSegmentInput};
+
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("toronto_loft.dxf");
+    let pdf_path = dir.path().join("toronto_loft.pdf");
+    let png_path = dir.path().join("toronto_loft.png");
+
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: false,
+        require_layers: true,
+        ops: vec![
+            CadOp::SetLocale {
+                locale: "en-CA".to_string(),
+            },
+            CadOp::CreateLayer {
+                name: "ARQ-PISO".to_string(),
+                color: Some(ColorInput::Index(8)),
+                line_weight: Some(LineWeightInput::Mm(0.13)),
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+            },
+            CadOp::AddRect {
+                layer: Some("ARQ-PISO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([0.0, 0.0]),
+                width: 6.0,
+                height: 4.5,
+                rotation_deg: 0.0,
+            },
+            CadOp::AddWalls {
+                segments: vec![
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, -0.075]),
+                        end: PointInput::P2([6.075, -0.075]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, 4.575]),
+                        end: PointInput::P2([6.075, 4.575]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([-0.075, -0.075]),
+                        end: PointInput::P2([-0.075, 4.575]),
+                        thickness: None,
+                    },
+                    WallSegmentInput {
+                        start: PointInput::P2([6.075, -0.075]),
+                        end: PointInput::P2([6.075, 4.575]),
+                        thickness: None,
+                    },
+                ],
+                openings: vec![
+                    OpeningInput {
+                        kind: OpeningKind::Door,
+                        center: PointInput::P2([1.20, -0.075]),
+                        width: 0.90,
+                        angle_deg: 0.0,
+                        thickness: None,
+                        swing_side: 1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "sliding".to_string(),
+                        tag: Some("D1".to_string()),
+                        opening_height: Some(2.10),
+                        sill_height: None,
+                        show_label: true,
+                    },
+                    OpeningInput {
+                        kind: OpeningKind::Window,
+                        center: PointInput::P2([3.80, -0.075]),
+                        width: 1.50,
+                        angle_deg: 0.0,
+                        thickness: None,
+                        swing_side: 1,
+                        hinge_side: -1,
+                        draw_threshold: true,
+                        door_type: "hinged".to_string(),
+                        tag: Some("W1".to_string()),
+                        opening_height: Some(1.20),
+                        sill_height: Some(0.90),
+                        show_label: true,
+                    },
+                ],
+                thickness: 0.15,
+                wall_layer: "ARQ-PAREDE".to_string(),
+                hatch_layer: "ARQ-ALVENARIA-HACH".to_string(),
+                esquadria_layer: "ARQ-ESQUADRIA".to_string(),
+                soleira_layer: "ARQ-SOLEIRA".to_string(),
+                wall_style: "solid".to_string(),
+                hatch_pattern: "SOLID".to_string(),
+                hatch_scale: 1.0,
+                hatch_angle_deg: 0.0,
+                locale: None,
+                space: None,
+            },
+            CadOp::AddColumn {
+                center: PointInput::P2([-0.075, 4.575]),
+                width: 0.25,
+                depth: 0.25,
+                angle_deg: 0.0,
+                shape: "rect".to_string(),
+                layer: "ARQ-PILAR".to_string(),
+                hatch_layer: "ARQ-ESTRUTURA-HACH".to_string(),
+                space: None,
+            },
+            CadOp::AddFurniture {
+                item: "sofa_3".to_string(),
+                position: PointInput::P2([2.20, 2.80]),
+                angle_deg: 0.0,
+                width: None,
+                depth: None,
+                flip_x: false,
+                label: None,
+                layer: None,
+                space: None,
+            },
+            CadOp::AddFurniture {
+                item: "toilet".to_string(),
+                position: PointInput::P2([5.20, 3.80]),
+                angle_deg: 0.0,
+                width: None,
+                depth: None,
+                flip_x: false,
+                label: None,
+                layer: None,
+                space: None,
+            },
+            CadOp::AddSectionLine {
+                start: PointInput::P2([-0.60, 2.25]),
+                end: PointInput::P2([6.60, 2.25]),
+                label: "A".to_string(),
+                arrow_side: 1,
+                marker_scale: 1.0,
+                layer: "ARQ-CORTE".to_string(),
+                space: None,
+            },
+            CadOp::AddProjection {
+                points: vec![
+                    PointInput::P2([-0.50, -0.50]),
+                    PointInput::P2([6.50, -0.50]),
+                    PointInput::P2([6.50, 5.00]),
+                    PointInput::P2([-0.50, 5.00]),
+                ],
+                closed: true,
+                label: Some("EAVE PROJECTION".to_string()),
+                label_position: Some(PointInput::P2([3.0, 4.78])),
+                text_height: 0.11,
+                layer: "ARQ-PROJECAO".to_string(),
+                space: None,
+            },
+            CadOp::AddStair {
+                start: PointInput::P2([0.30, 3.40]),
+                width: 1.0,
+                tread_depth: 0.28,
+                num_steps: 6,
+                angle_deg: 0.0,
+                break_step: Some(4),
+                up_label: None,
+                layer: "ARQ-ESCADA".to_string(),
+                space: None,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: Some("ARQ-PISO".to_string()),
+                points: None,
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("STUDIO".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: Some(PointInput::P2([3.0, 1.4])),
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.24,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: true,
+                text_frame: false,
+                locale: None,
+            },
+            CadOp::AddDimension {
+                layer: Some("ARQ-COTA".to_string()),
+                color: None,
+                space: None,
+                start: PointInput::P2([0.0, 0.0]),
+                end: PointInput::P2([6.0, 0.0]),
+                offset: -0.9,
+                kind: cadx::cad::ops::DimKind::Horizontal,
+                text_override: None,
+            },
+            CadOp::AddViewTitle {
+                position: PointInput::P2([0.0, -1.75]),
+                title: "FLOOR PLAN".to_string(),
+                scale_label: "SCALE 1:50".to_string(),
+                number: "01".to_string(),
+                subtitle: Some("LEVEL +0.00 m".to_string()),
+                show_circle: false,
+                layer: "ARQ-TEXTO".to_string(),
+                height: 0.26,
+                space: None,
+            },
+            CadOp::ConfigureLayout {
+                layout_name: Some("Sheet A2".to_string()),
+                paper: Some("A2".to_string()),
+                orientation: Some("landscape".to_string()),
+                margin_left_mm: Some(25.0),
+                margin_top_mm: Some(10.0),
+                margin_right_mm: Some(10.0),
+                margin_bottom_mm: Some(10.0),
+                scale: Some("1:50".to_string()),
+                project: Some("Toronto Loft Renovation".to_string()),
+                title: Some("Architectural Floor Plan".to_string()),
+                author: Some("Jane Architect, OAA".to_string()),
+                sheet: Some("A101".to_string()),
+                date: Some("2026-12-10".to_string()),
+                client: Some("Maple Holdings".to_string()),
+                address: Some("100 Queen St W".to_string()),
+                registration: Some("OAA 12345".to_string()),
+                discipline: Some("ARC".to_string()),
+                phase: Some("ISSUED FOR PERMIT".to_string()),
+                revision: Some("R01".to_string()),
+                office: Some("STUDIO".to_string()),
+                area_table_layers: vec!["ARQ-PISO".to_string()],
+                area_table_title: None,
+                sheet_template: "compact".to_string(),
+                locale: Some("en-CA".to_string()),
+                include_legend_box: true,
+                notes: vec!["All dimensions in metric; verify opening sizes on site.".to_string()],
+                revisions: vec![RevisionEntry {
+                    rev: "R01".to_string(),
+                    date: "2026-12-10".to_string(),
+                    description: "Permit submission".to_string(),
+                }],
+                draw_frame: true,
+                draw_title_block: true,
+                create_viewport: true,
+            },
+        ],
+    })
+    .unwrap();
+
+    let svg_prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::parse("layout:Sheet A2").unwrap(),
+        filter: EntityFilter::default(),
+        region: None,
+        width: 1400,
+        height: 990,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: Some("architectural".to_string()),
+        locale: Some("en-CA".to_string()),
+        strict: false,
+    })
+    .unwrap();
+    let svg = svg_prev.svg.unwrap();
+    assert!(svg.contains("STUDIO"));
+    assert!(svg.contains("27.00 m²"));
+    assert!(svg.contains("AREA SCHEDULE"));
+    assert!(svg.contains("GENERAL NOTES"));
+    assert!(svg.contains("LEGEND"));
+    assert!(svg.contains("900 x 2100"));
+    assert!(svg.contains("1500 x 1200 / 900"));
+    assert!(svg.contains("#cfd4da"));
+
+    let generated_doc = DxfReader::from_file(&dxf_path).unwrap().read().unwrap();
+    let furniture_curved_or_poly = generated_doc
+        .model_space_entities()
+        .filter(|e| {
+            e.common().layer == "ARQ-MOBILIARIO"
+                && matches!(
+                    e,
+                    acadrust::EntityType::Arc(_)
+                        | acadrust::EntityType::LwPolyline(_)
+                        | acadrust::EntityType::Circle(_)
+                )
+        })
+        .count();
+    assert!(
+        furniture_curved_or_poly >= 3,
+        "expected detailed embedded DXF curves/polylines in ARQ-MOBILIARIO, got {furniture_curved_or_poly}"
+    );
+
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path.clone(),
+        output: pdf_path.clone(),
+        png_output: Some(png_path.clone()),
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        space: SpaceSelector::parse("layout:Sheet A2").unwrap(),
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: false,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: Some("architectural".to_string()),
+        locale: Some("en-CA".to_string()),
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 1400,
+        preview_height: 990,
+    })
+    .unwrap();
+    assert_eq!(plotted.paper, "A2");
+    assert!(plotted.margin_ok);
+    assert!(png_path.exists());
+
+    let ver = verify::run(&verify::VerifyRequest {
+        path: dxf_path,
+        space: SpaceSelector::All,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        pdf_path: Some(pdf_path),
+        gap_tolerance: 5.0,
+        include_audit: true,
+        strict: false,
+    })
+    .unwrap();
+    assert!(ver.passed, "failed checks: {:?}", ver.failed_checks);
 }

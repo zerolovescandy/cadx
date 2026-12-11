@@ -43,6 +43,24 @@ pub fn serve_io<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<()
     Ok(())
 }
 
+pub const CADX_MCP_INSTRUCTIONS: &str = "\
+CAD Engineering & Drawing Rules for cadx:\n\
+0. PRE-PROJECT ARCHITECTURAL BRIEFING & REGIONALITY (ASK BEFORE DRAWING): Whenever the user asks to create a new CAD floor plan, architectural drawing, or technical sheet and has NOT already specified these preferences in their prompt, pause and ask concisely using structured questions (`ask_question` in Antigravity / `AskUserQuestion` in Claude Code) before calling `cad_generate`:\n\
+   - Region / Locale (`set_locale`): Match user language & local standards (`pt-BR` = `,` decimal + openings in `cm` + ABNT Carimbo; `en-CA` / `en-GB` = `.` decimal + openings in `mm` + English Area Schedule; `fr-CA` = `,` decimal + `mm` + French schedule; `en-US` = `.` + `in`; `es` = `,` + `cm`).\n\
+   - Purpose & sheet template (`sheet_template`): Personal / study (`minimal` 30mm or `compact` 48mm title block) vs. Professional / executive (`executive` with giant sheet badge, right-hand technical column with `notes`, `include_legend_box`, `revisions`, structural columns `add_column`, and real CAD furniture `add_furniture`).\n\
+   - Project & Title Block metadata: Project name (`project`), client/owner (`client`), and (if professional) technical author (`author`), CAU/CREA (`registration`), and site address (`address`).\n\
+   - Graphic style & Area schedule: Contemporary architectural rendering (`cad_plot` / `cad_preview` `style: \"architectural\"` paired with `wall_style: \"solid\"`) vs strict black-and-white (`monochrome`); include top-right corner Area Schedule (`configure_layout.area_table_layers`)? (Yes / No).\n\
+   - Sheet format & scale: Auto sheet (`\"paper\": \"auto\"` selecting A3/A2/A1/A0) at `1:50`/`1:100` or a specific fixed sheet size/scale.\n\
+   - Extra architectural elements: Real CAD furniture/fixtures (`add_furniture`: `sofa_3`, `bed_double`, `dining_table_4`, `kitchen_counter`, `toilet`, `sink_vanity`, `shower`, `bathtub`, `outdoor_set`, etc.), doors (`hinged`/`sliding`/`double`), stairs (`add_stair`), roof projections (`add_projection`), CAD trees/shrubs (`add_shrub` in `ARQ-PAISAGISMO`), floor-level marks (`add_level_mark`), or (only if explicitly requested) section lines (`add_section_line`) or graphical scale bar.\n\
+   Skip any item already provided in the prompt, or when performing targeted edits/tests on an existing drawing.\n\
+1. NATIVE GEOMETRY & ANNOTATIONS: Always draw rooms, floors, and perimeters as closed `LWPOLYLINE` (`closed: true`), never loose line loops. Use native `TEXT`/`MTEXT` (`add_text`, `add_mtext`, rich bold+scale formatting `{\\b1;ROOM}\\P{\\H0.82x;A: 20,00 m²}`) and `DIMENSION` (`add_dimension`) — never draw characters or arrows with lines.\n\
+2. 1:1 MODEL SPACE & PAPER SPACE VIEWPORTS: Keep all Model Space geometry at real `1:1` scale (respecting file units). Apply plot scales (`1:50`, `1:100`, etc.) only on Paper Space Viewports via `configure_layout`.\n\
+3. REGIONAL OPENING UNITS, ARCHITECTURAL ERGONOMICS & CLOSED DIM CHAINS: Always format door & window tags according to active locale (`cm` in `pt-BR`/`es` e.g. `P1` + `90 x 210`; `mm` in `en-CA`/`fr-CA`/`en-GB` e.g. `D1` + `900 x 2100`; `in` in `en-US`), never meters, and NEVER place opaque text masks over door swing arcs. Leave `10–20 cm` jamb offsets (bonecas) from perpendicular walls so doors fold flat cleanly without colliding; ensure exterior partial dimension chains sum mathematically to the overall exterior dimension.\n\
+4. CAD-MEASURED AREAS ONLY & NO PHANTOM ELEMENTS: Never invent, estimate, or hardcode areas — measure closed CAD entities via `cad_query` / `cad_analyze_parcel` or place `add_area_label` linked to handles. Keep the main plan centered as the hero and dock `notes`, `include_legend_box`, `area_table_layers`, and `revisions` inside the right-hand technical column above the Carimbo (`configure_layout`), NEVER floating next to rooms. STRICT NO-PHANTOM RULE: NEVER draw `add_section_line` (`CORTE A-A`) unless a corresponding section drawing actually exists in the file/sheet or was explicitly requested; NEVER add `add_scale_bar` unless explicitly requested.\n\
+5. INHERIT STANDARDS & CONTEMPORARY ARCHITECTURAL GRAPHICS: Always run `cad_inspect` on existing DWG/DXF files first to preserve layers, `STYLE`, `DIMSTYLE`, title blocks, and layouts (never overwrite originals). For new architecture/engineering sheets, prefer `wall_style: \"solid\"` (`#cfd4da` soft gray infill + `0.50 mm` cut contour), `add_column` (`#3a3f47` concrete infill), `add_projection`, architectural/compass `add_north_arrow` (`style: \"architectural\"` | `\"compass\"` | `\"chevron\"`), subtle `GRASS` hatch (`scale >= 1.2`) with 1–3 CAD trees/shrubs (`add_shrub`), `add_view_title`, and `configure_layout` (`\"paper\": \"auto\"`, margins `25/10/10/10 mm`), plotting with `style: \"architectural\"` (or `\"monochrome\"` when B&W is required).\n\
+6. PDF REFERENCES & SEMANTIC LAYERS: When given a reference PDF, run `cad_extract_pdf_ref` to extract vectors, texts, and classify every element onto semantic layers (`ARQ-PISO`, `ARQ-PAREDE`, `ARQ-PILAR`, `ARQ-MOBILIARIO`, `ARQ-LOUCAS`, `ARQ-CORTE`, `ARQ-PROJECAO`, `ARQ-VEGETACAO`, `ARQ-PAISAGISMO`, `ARQ-COTA`, `ARQ-TEXTO`). Never leave project geometry on layer `0` (`require_layers: true`).\n\
+7. MANDATORY VERIFICATION & VISUAL QA LOOP: Always run `cad_verify`, export vector PDF + PNG (`cad_plot` with `png_output`), AND visually inspect the rendered PNG before finishing to catch overlapping texts, broken door arcs, colliding furniture, unclosed chains, or clipped tables.";
+
 fn handle_line(raw: &str) -> Option<JsonRpcResponse> {
     let req: JsonRpcRequest = match serde_json::from_str(raw) {
         Ok(r) => r,
@@ -86,15 +104,6 @@ fn handle_line(raw: &str) -> Option<JsonRpcResponse> {
                 "2025-03-26" | "2024-11-05" => client_version,
                 _ => DEFAULT_PROTOCOL_VERSION,
             };
-
-const CADX_MCP_INSTRUCTIONS: &str = "\
-CAD Engineering & Drawing Rules for cadx:\n\
-1. NATIVE GEOMETRY & ANNOTATIONS: Always draw rooms, floors, and perimeters as closed `LWPOLYLINE` (`closed: true`), never loose line loops. Use native `TEXT`/`MTEXT` (`add_text`, `add_mtext`) and `DIMENSION` (`add_dimension`) — never draw characters or arrows with lines.\n\
-2. 1:1 MODEL SPACE & PAPER SPACE VIEWPORTS: Keep all Model Space geometry at real `1:1` scale (respecting file units). Apply plot scales (`1:50`, `1:100`, etc.) only on Paper Space Viewports via `configure_layout`.\n\
-3. CAD-MEASURED AREAS ONLY: Never invent, estimate, or hardcode areas. Always measure closed CAD entities via `cad_query` / `cad_analyze_parcel` or place `add_area_label` linked directly to entity handles.\n\
-4. INHERIT STANDARDS & ABNT A0 DEFAULT: Always run `cad_inspect` on existing DWG/DXF files first to inherit layers, `STYLE`, `DIMSTYLE`, title blocks, and layouts. For new architecture/engineering sheets, configure Paper Space in ABNT **A0** (`1189x841 mm`, margins left `25 mm`, top/right/bottom `10 mm`) with carimbo via `configure_layout`, adjusting to A1/A2/A3 only if scale demands. Export vector PDF (and optional PNG via `png_output`) with `cad_plot`.\n\
-5. PDF REFERENCES & SEMANTIC LAYERS: When given a reference PDF, run `cad_extract_pdf_ref` to extract vectors, texts, and classify every element onto semantic layers (`ARQ-PISO`, `ARQ-PAREDE`, `ARQ-VEGETACAO`, `ARQ-COTA`, `ARQ-TEXTO`). Never leave project geometry on layer `0`.\n\
-6. MANDATORY VERIFICATION GATE (`cad_verify`): Always run `cad_verify` before finishing any CAD task to confirm: zero geometry on layer `0`, closed area boundaries, native annotations, measured area accuracy, and proper sheet margin framing.";
 
             Some(JsonRpcResponse::ok(
                 req.id,

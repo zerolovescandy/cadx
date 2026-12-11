@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use acadrust::entities::{AttachmentPoint, BoundaryEdge, Dimension, Hatch};
+use acadrust::entities::{AttachmentPoint, Dimension, Hatch};
 use acadrust::types::{Color, Vector3};
 use acadrust::{CadDocument, EntityType};
 
@@ -14,7 +14,9 @@ use crate::cad::geometry::{
     EntityFilter, RegionFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
-use crate::cad::text::strip_mtext_formatting;
+use crate::cad::locale::CadLocale;
+use crate::cad::plot::PlotStyle;
+use crate::cad::text::{parse_mtext_styled_lines, strip_mtext_formatting};
 use crate::cad::units::unit_from_code;
 use crate::error::CadxError;
 use crate::output::round4;
@@ -33,6 +35,20 @@ pub struct RenderOptions {
     pub show_labels: bool,
     pub include_hidden: bool,
     pub monochrome: bool,
+    pub style: PlotStyle,
+    pub locale: Option<CadLocale>,
+}
+
+impl RenderOptions {
+    pub fn effective_style(&self) -> PlotStyle {
+        if self.style != PlotStyle::Color {
+            self.style
+        } else if self.monochrome {
+            PlotStyle::Monochrome
+        } else {
+            PlotStyle::Color
+        }
+    }
 }
 
 impl Default for RenderOptions {
@@ -48,6 +64,8 @@ impl Default for RenderOptions {
             show_labels: true,
             include_hidden: false,
             monochrome: false,
+            style: PlotStyle::Color,
+            locale: None,
         }
     }
 }
@@ -228,26 +246,86 @@ fn resolve_monochrome_hex(
 ) -> String {
     let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
     let lw_mm = effective_line_weight_mm(doc, entity, parent_layer);
+    let is_solid_hatch = matches!(
+        entity,
+        EntityType::Hatch(h)
+            if h.is_solid
+                || h.pattern.name.trim().is_empty()
+                || h.pattern.name.trim().eq_ignore_ascii_case("SOLID")
+    );
     if !light_bg {
         return if eff_layer.contains("VIEWPORT") {
             "#6e7681".to_string()
-        } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+        } else if eff_layer.contains("PAREDE")
+            || eff_layer.contains("TITULO")
+            || eff_layer.contains("PILAR")
+            || lw_mm >= 0.30
+        {
             "#ffffff".to_string()
         } else {
             "#d0d7de".to_string()
         };
     }
     if eff_layer.contains("VIEWPORT") {
-        "#9aa0a6".to_string()
-    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
-        "#333333".to_string()
+        "#b0b5ba".to_string()
+    } else if (eff_layer.contains("PILAR") || eff_layer.contains("ESTRUTURA")) && is_solid_hatch {
+        "#3a3f47".to_string()
+    } else if eff_layer.contains("DRYWALL") && eff_layer.contains("HACH") {
+        "#e3e6ea".to_string()
+    } else if eff_layer.contains("ALVENARIA") && eff_layer.contains("HACH") {
+        if is_solid_hatch {
+            "#cfd4da".to_string()
+        } else {
+            "#4a4f57".to_string()
+        }
+    } else if eff_layer.contains("HACH") {
+        "#b5bcc4".to_string()
+    } else if eff_layer.contains("MOBILIARIO") || eff_layer.contains("LOUCAS") {
+        "#525a65".to_string()
+    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") || eff_layer.contains("SOLEIRA")
+    {
+        "#2e3238".to_string()
+    } else if eff_layer.contains("CARIMBO-LBL") || eff_layer.ends_with("-LBL") {
+        "#616873".to_string()
+    } else if eff_layer.contains("ESQUADRIA") || eff_layer.contains("PROJECAO") {
+        "#1f2328".to_string()
     } else if eff_layer.contains("MARGEM") && matches!(entity.common().color, Color::Index(8)) {
         "#70757a".to_string()
-    } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+    } else if eff_layer.contains("PAREDE")
+        || eff_layer.contains("TITULO")
+        || eff_layer.contains("CORTE")
+        || eff_layer.contains("SECAO")
+        || eff_layer.contains("PILAR")
+        || lw_mm >= 0.45
+    {
         "#000000".to_string()
     } else {
         "#111111".to_string()
     }
+}
+
+fn resolve_architectural_hex(
+    doc: &CadDocument,
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+    light_bg: bool,
+) -> String {
+    let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+    if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
+        return if light_bg { "#a8322d" } else { "#f07167" }.to_string();
+    }
+    if (eff_layer.contains("VEGETACAO") && eff_layer.contains("HACH"))
+        || eff_layer.contains("GRAMA")
+    {
+        return if light_bg { "#c2ccc0" } else { "#70826f" }.to_string();
+    }
+    if eff_layer.contains("PAISAGISMO") || eff_layer.contains("VEGETACAO") {
+        return if light_bg { "#617563" } else { "#8ec07c" }.to_string();
+    }
+    if eff_layer.contains("CORTE") || eff_layer.contains("SECAO") {
+        return if light_bg { "#000000" } else { "#ffffff" }.to_string();
+    }
+    resolve_monochrome_hex(doc, entity, parent_layer, light_bg)
 }
 
 fn resolve_entity_hex_color(
@@ -256,10 +334,14 @@ fn resolve_entity_hex_color(
     parent_layer: Option<&str>,
     parent_color: Option<&str>,
     light_bg: bool,
-    monochrome: bool,
+    eff_style: PlotStyle,
 ) -> String {
-    if monochrome {
-        return resolve_monochrome_hex(doc, entity, parent_layer, light_bg);
+    match eff_style {
+        PlotStyle::Monochrome => return resolve_monochrome_hex(doc, entity, parent_layer, light_bg),
+        PlotStyle::Architectural => {
+            return resolve_architectural_hex(doc, entity, parent_layer, light_bg);
+        }
+        PlotStyle::Color => {}
     }
     let c = entity.common().color;
     match c {
@@ -437,6 +519,12 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
 
     writeln!(svg, r#"  <g id="cadx-geometry" stroke-linecap="round" stroke-linejoin="round">"#).ok();
 
+    let eff_style = opts.effective_style();
+    let decimal_sep = opts
+        .locale
+        .map(|l| l.decimal_sep())
+        .unwrap_or_else(|| CadLocale::detect_decimal_sep_from_doc(doc));
+
     let mut rendered = 0usize;
     let mut visited = HashSet::new();
     let mut clip_seq = 0usize;
@@ -450,7 +538,8 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
             None,
             &opts.background,
             light_bg,
-            opts.monochrome,
+            eff_style,
+            decimal_sep,
             opts.show_labels,
             opts.include_hidden,
             0,
@@ -480,7 +569,8 @@ fn render_entity(
     parent_color: Option<&str>,
     bg_color: &str,
     light_bg: bool,
-    monochrome: bool,
+    eff_style: PlotStyle,
+    decimal_sep: char,
     show_labels: bool,
     include_hidden: bool,
     depth: usize,
@@ -491,8 +581,8 @@ fn render_entity(
     if !include_hidden && !is_entity_visible(doc, entity, parent_layer) {
         return 0;
     }
-    let stroke = resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg, monochrome);
-    let sw = (effective_line_weight_mm(doc, entity, parent_layer).max(0.13) * 4.5).clamp(0.55, 4.5);
+    let stroke = resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg, eff_style);
+    let sw = (effective_line_weight_mm(doc, entity, parent_layer).max(0.09) * 4.5).clamp(0.45, 4.5);
     let opacity = effective_opacity(doc, entity, parent_layer);
     let dash = match effective_linetype(doc, entity, parent_layer)
         .to_ascii_uppercase()
@@ -656,7 +746,17 @@ fn render_entity(
                 vp.map(xform.apply(s.fourth_corner.x, s.fourth_corner.y)),
                 vp.map(xform.apply(s.third_corner.x, s.third_corner.y)),
             ];
-            write_filled_polygon_svg(svg, &pts, &stroke, 0.35);
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let solid_op = if eff_l.contains("SIMBOLO")
+                || eff_l.contains("NORTE")
+                || eff_l.contains("ESCALA")
+                || eff_l.contains("NIVEL")
+            {
+                0.88 * opacity
+            } else {
+                0.35 * opacity
+            };
+            write_filled_polygon_svg(svg, &pts, &stroke, solid_op);
             1
         }
         EntityType::Face3D(f) => {
@@ -670,7 +770,27 @@ fn render_entity(
             1
         }
         EntityType::Hatch(hatch) => {
-            let fill_op = (0.35 * opacity).clamp(0.08, 0.85);
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let is_solid = hatch.is_solid
+                || hatch.pattern.name.trim().is_empty()
+                || hatch.pattern.name.trim().eq_ignore_ascii_case("SOLID");
+            let fill_op = if is_solid
+                && (eff_l.contains("PILAR")
+                    || eff_l.contains("ESTRUTURA")
+                    || eff_l.contains("ALVENARIA")
+                    || eff_l.contains("DRYWALL")
+                    || eff_l.contains("PAREDE"))
+            {
+                (0.92 * opacity).clamp(0.20, 0.96)
+            } else if eff_l.contains("ALVENARIA") || eff_l.contains("PAREDE") {
+                (0.75 * opacity).clamp(0.15, 0.90)
+            } else if !is_solid && (eff_l.contains("VEGETACAO") || eff_l.contains("GRAMA")) {
+                (0.42 * opacity).clamp(0.18, 0.50)
+            } else if !is_solid {
+                (0.55 * opacity).clamp(0.18, 0.78)
+            } else {
+                (0.28 * opacity).clamp(0.08, 0.85)
+            };
             render_hatch_svg(hatch, xform, vp, &stroke, fill_op, svg);
             1
         }
@@ -694,24 +814,45 @@ fn render_entity(
         EntityType::MText(m) if show_labels => {
             let p = vp.map(xform.apply(m.insertion_point.x, m.insertion_point.y));
             let eff_scale = xform.scale_factor() * vp.scale;
-            let clean = strip_mtext_formatting(&m.value);
-            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
-            if lines.is_empty() {
+            let styled_lines = parse_mtext_styled_lines(&m.value);
+            if styled_lines.is_empty() {
                 return 0;
             }
-            let mut font_px = (m.height * eff_scale).clamp(4.0, 48.0);
-            let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
+            let mut base_px = (m.height * eff_scale).clamp(4.0, 48.0);
+            let max_est_w = styled_lines
+                .iter()
+                .map(|sl| {
+                    let fpx = (base_px * sl.height_scale).clamp(3.2, 48.0);
+                    (sl.text.chars().count() as f64) * fpx * 0.58
+                })
+                .fold(0.0_f64, f64::max);
             if m.rectangle_width > 0.0 {
                 let max_w_px = m.rectangle_width * eff_scale;
-                let est_w = max_chars * font_px * 0.60;
-                if est_w > max_w_px && est_w > 1.0 {
-                    font_px = (font_px * (max_w_px / est_w)).max(3.5);
+                if max_est_w > max_w_px && max_est_w > 1.0 {
+                    base_px = (base_px * (max_w_px / max_est_w)).max(3.5);
                 }
             }
-            let line_h = font_px * 1.28;
-            let n_lines = lines.len() as f64;
-            let block_w = max_chars * font_px * 0.58 + 6.0;
-            let block_h = n_lines * line_h + 4.0;
+            let line_metrics: Vec<(f64, f64)> = styled_lines
+                .iter()
+                .map(|sl| {
+                    let fpx = (base_px * sl.height_scale).clamp(3.2, 48.0);
+                    (fpx, fpx * 0.72)
+                })
+                .collect();
+            let first_cap = line_metrics.first().map(|m| m.1).unwrap_or(base_px * 0.72);
+            let inter_step_sum: f64 = line_metrics
+                .iter()
+                .take(line_metrics.len().saturating_sub(1))
+                .map(|(fpx, _)| fpx * 1.25)
+                .sum();
+            let visual_h = first_cap + inter_step_sum;
+            let pad_x = (base_px * 0.30).clamp(2.0, 5.0);
+            let pad_y = (base_px * 0.25).clamp(1.5, 4.0);
+            let block_w = styled_lines
+                .iter()
+                .zip(line_metrics.iter())
+                .map(|(sl, (fpx, _))| (sl.text.chars().count() as f64) * fpx * 0.58)
+                .fold(0.0_f64, f64::max);
             let (anchor, dx_block) = match m.attachment_point {
                 AttachmentPoint::TopCenter
                 | AttachmentPoint::MiddleCenter
@@ -721,15 +862,17 @@ fn render_entity(
                 | AttachmentPoint::BottomRight => ("end", -block_w),
                 _ => ("start", 0.0),
             };
-            let dy_block = match m.attachment_point {
+            let y_top_cap = match m.attachment_point {
                 AttachmentPoint::TopLeft
                 | AttachmentPoint::TopCenter
-                | AttachmentPoint::TopRight => 0.0,
+                | AttachmentPoint::TopRight => p[1],
                 AttachmentPoint::MiddleLeft
                 | AttachmentPoint::MiddleCenter
-                | AttachmentPoint::MiddleRight => -block_h * 0.5,
-                _ => -block_h,
+                | AttachmentPoint::MiddleRight => p[1] - 0.5 * visual_h,
+                _ => p[1] - visual_h,
             };
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let layer_bold = eff_l.contains("TITULO") || eff_l.contains("DESTAQUE");
             let rot_deg = -m.rotation.to_degrees();
             let xform_attr = if m.rotation.abs() > 1e-4 {
                 format!(r#" transform="rotate({rot_deg:.2} {:.2} {:.2})""#, p[0], p[1])
@@ -743,21 +886,32 @@ fn render_entity(
                 };
                 writeln!(
                     svg,
-                    r#"    <rect x="{:.2}" y="{:.2}" width="{block_w:.2}" height="{block_h:.2}" fill="{bg}" fill-opacity="0.94" rx="2"{xform_attr}/>"#,
-                    p[0] + dx_block,
-                    p[1] + dy_block
+                    r#"    <rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="{bg}" fill-opacity="0.94" rx="2"{xform_attr}/>"#,
+                    p[0] + dx_block - pad_x,
+                    y_top_cap - pad_y,
+                    block_w + 2.0 * pad_x,
+                    visual_h + 2.0 * pad_y
                 )
                 .ok();
             }
-            for (idx, line) in lines.iter().enumerate() {
-                let y_line = p[1] + dy_block + 2.0 + ((idx as f64) + 0.82) * line_h;
+            let mut cur_y_baseline = y_top_cap + first_cap;
+            for (idx, sl) in styled_lines.iter().enumerate() {
+                let (fpx, _) = line_metrics[idx];
+                let weight_attr = if layer_bold || sl.bold {
+                    r#" font-weight="700""#
+                } else {
+                    ""
+                };
                 writeln!(
                     svg,
-                    r#"    <text x="{:.2}" y="{y_line:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}" text-anchor="{anchor}"{xform_attr}>{}</text>"#,
+                    r#"    <text x="{:.2}" y="{cur_y_baseline:.2}" fill="{stroke}" font-family="sans-serif" font-size="{fpx:.1}"{weight_attr} text-anchor="{anchor}"{xform_attr}>{}</text>"#,
                     p[0],
-                    escape_xml(line)
+                    escape_xml(&sl.text)
                 )
                 .ok();
+                if idx + 1 < line_metrics.len() {
+                    cur_y_baseline += fpx * 1.25;
+                }
             }
             1
         }
@@ -766,7 +920,17 @@ fn render_entity(
                 .to_meters
                 .unwrap_or(1.0)
                 .max(1e-6);
-            render_dimension_svg(dim, xform, vp, unit_to_m, &stroke, bg_color, show_labels, svg);
+            render_dimension_svg(
+                dim,
+                xform,
+                vp,
+                unit_to_m,
+                decimal_sep,
+                &stroke,
+                bg_color,
+                show_labels,
+                svg,
+            );
             1
         }
         EntityType::Point(pt) => {
@@ -815,7 +979,8 @@ fn render_entity(
                         Some(&stroke),
                         bg_color,
                         light_bg,
-                        monochrome,
+                        eff_style,
+                        decimal_sep,
                         show_labels,
                         include_hidden,
                         depth + 1,
@@ -860,11 +1025,14 @@ fn render_entity(
             let ry = p_bl[1].min(p_tr[1]);
             let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
             let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
-            writeln!(
-                svg,
-                r#"    <rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}" fill="none" stroke="{stroke}" {style_attr}/>"#
-            )
-            .ok();
+            let vp_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            if !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS" {
+                writeln!(
+                    svg,
+                    r#"    <rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}" fill="none" stroke="{stroke}" {style_attr}/>"#
+                )
+                .ok();
+            }
 
             let s = v.height / v.view_height;
             let mcx = v.view_target.x + v.view_center.x;
@@ -897,7 +1065,8 @@ fn render_entity(
                     None,
                     bg_color,
                     light_bg,
-                    monochrome,
+                    eff_style,
+                    decimal_sep,
                     show_labels,
                     include_hidden,
                     depth + 1,
@@ -1019,43 +1188,65 @@ fn render_hatch_svg(
     opacity: f64,
     svg: &mut String,
 ) {
-    for path in &hatch.paths {
-        for edge in &path.edges {
-            match edge {
-                BoundaryEdge::Polyline(pe) => {
-                    let pts: Vec<([f64; 2], f64)> = pe
-                        .vertices
-                        .iter()
-                        .map(|v| ([v.x, v.y], v.z))
-                        .collect();
-                    write_bulge_poly_svg(svg, &pts, pe.is_closed, xform, vp, color, r#"stroke-width="1""#, Some(opacity));
-                }
-                BoundaryEdge::Line(le) => {
-                    let p1 = vp.map(xform.apply(le.start.x, le.start.y));
-                    let p2 = vp.map(xform.apply(le.end.x, le.end.y));
-                    writeln!(
-                        svg,
-                        r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{color}" stroke-width="1" stroke-opacity="0.7"/>"#,
-                        p1[0], p1[1], p2[0], p2[1]
-                    )
-                    .ok();
-                }
-                BoundaryEdge::CircularArc(ae) => {
-                    let sweep = arc_sweep_radians(ae.start_angle, ae.end_angle);
-                    let steps = 20usize;
-                    let mut pts = Vec::with_capacity(steps + 1);
-                    for i in 0..=steps {
-                        let a = ae.start_angle + sweep * (i as f64) / (steps as f64);
-                        let wx = ae.center.x + ae.radius * a.cos();
-                        let wy = ae.center.y + ae.radius * a.sin();
-                        pts.push(vp.map(xform.apply(wx, wy)));
-                    }
-                    write_polyline_svg(svg, &pts, false, color, r#"stroke-width="1""#);
-                }
-                _ => {}
-            }
-        }
+    let rings = crate::cad::arch::extract_hatch_rings(hatch);
+    if rings.is_empty() {
+        return;
     }
+    let is_solid = hatch.is_solid
+        || hatch.pattern.name.trim().is_empty()
+        || hatch.pattern.name.trim().eq_ignore_ascii_case("SOLID");
+
+    if is_solid {
+        let mut d = String::new();
+        for ring in &rings {
+            if ring.len() < 3 {
+                continue;
+            }
+            let p0 = vp.map(xform.apply(ring[0][0], ring[0][1]));
+            let _ = write!(d, "M{:.2},{:.2}", p0[0], p0[1]);
+            for pt in &ring[1..] {
+                let p = vp.map(xform.apply(pt[0], pt[1]));
+                let _ = write!(d, " L{:.2},{:.2}", p[0], p[1]);
+            }
+            d.push('Z');
+        }
+        if !d.is_empty() {
+            writeln!(
+                svg,
+                r#"    <path d="{d}" fill="{color}" fill-opacity="{opacity:.2}" fill-rule="evenodd" stroke="none"/>"#
+            )
+            .ok();
+        }
+        return;
+    }
+
+    let segs = crate::cad::arch::generate_hatch_pattern_segments(
+        &rings,
+        &hatch.pattern.name,
+        hatch.pattern_scale,
+        hatch.pattern_angle,
+    );
+    if segs.is_empty() {
+        return;
+    }
+    let mut d = String::with_capacity(segs.len() * 24);
+    for (a, b) in segs {
+        let pa = vp.map(xform.apply(a[0], a[1]));
+        let pb = vp.map(xform.apply(b[0], b[1]));
+        let _ = write!(d, "M{:.2},{:.2} L{:.2},{:.2} ", pa[0], pa[1], pb[0], pb[1]);
+    }
+    let pat_u = hatch.pattern.name.trim().to_ascii_uppercase();
+    let (stroke_w, min_op) = if matches!(pat_u.as_str(), "GRASS" | "AR-SAND" | "DOTS") {
+        ("0.38", 0.38)
+    } else {
+        ("0.50", 0.55)
+    };
+    writeln!(
+        svg,
+        r#"    <path d="{d}" fill="none" stroke="{color}" stroke-width="{stroke_w}" stroke-opacity="{:.2}"/>"#,
+        opacity.max(min_op)
+    )
+    .ok();
 }
 
 fn dimension_endpoints_and_axis(dim: &Dimension) -> (Vector3, Vector3, Vector3, [f64; 2]) {
@@ -1108,6 +1299,7 @@ fn render_dimension_svg(
     xform: &Mat2D,
     vp: &Viewport,
     unit_to_m: f64,
+    decimal_sep: char,
     stroke: &str,
     bg_color: &str,
     show_labels: bool,
@@ -1130,16 +1322,15 @@ fn render_dimension_svg(
     let dy = e2[1] - e1[1];
     let seg_len = dx.hypot(dy);
     let eff_scale = xform.scale_factor() * vp.scale;
-    let world_dim_text = 0.22 / unit_to_m;
-    let world_arrow = 0.24 / unit_to_m;
-    let font_px = (world_dim_text * eff_scale)
-        .clamp(10.0, 34.0)
-        .min((seg_len * 0.28).max(10.0));
-    let arrow_len = (world_arrow * eff_scale)
-        .clamp(8.5, 28.0)
-        .min((seg_len * 0.24).max(6.5));
+    let world_dim_text = 0.18 / unit_to_m;
+    let world_tick = 0.16 / unit_to_m;
+    let font_px = (world_dim_text * eff_scale).clamp(10.0, 30.0);
+    let tick_len = (world_tick * eff_scale)
+        .clamp(8.0, 22.0)
+        .min((seg_len * 0.28).max(6.0));
 
-    // Solid extension lines (linhas de chamada) with gap from geometry and overshoot past dim line
+    // Short fixed-length extension lines (linhas de chamada curtas padrão escritório)
+    let max_ext = (tick_len * 2.5).clamp(16.0, 38.0);
     for (a, b) in [(s1, e1), (s2, e2)] {
         let vx = b[0] - a[0];
         let vy = b[1] - a[1];
@@ -1147,13 +1338,14 @@ fn render_dimension_svg(
         if vlen > 2.0 {
             let ux = vx / vlen;
             let uy = vy / vlen;
-            let gap = (font_px * 0.28).clamp(2.5, 9.0).min(vlen * 0.20);
-            let overshoot = (font_px * 0.42).clamp(3.5, 13.0);
+            let gap = (font_px * 0.30).clamp(2.5, 8.0).min(vlen * 0.25);
+            let start_dist = (vlen - max_ext).max(gap);
+            let overshoot = (tick_len * 0.45).clamp(3.0, 9.0);
             writeln!(
                 svg,
-                r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="0.90" stroke-opacity="0.85"/>"#,
-                a[0] + ux * gap,
-                a[1] + uy * gap,
+                r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="0.80" stroke-opacity="0.85"/>"#,
+                a[0] + ux * start_dist,
+                a[1] + uy * start_dist,
                 b[0] + ux * overshoot,
                 b[1] + uy * overshoot
             )
@@ -1161,49 +1353,50 @@ fn render_dimension_svg(
         }
     }
 
-    // Solid continuous dimension line (linha de cota)
-    writeln!(
-        svg,
-        r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="1.25"/>"#,
-        e1[0], e1[1], e2[0], e2[1]
-    )
-    .ok();
-
     if seg_len > 2.0 {
         let ux = dx / seg_len;
         let uy = dy / seg_len;
-        let px_n = -uy;
-        let py_n = ux;
-        let arrow_hw = arrow_len * 0.30;
-        let outward = seg_len >= 2.6 * arrow_len;
-        let dir1 = if outward { 1.0 } else { -1.0 };
-        let dir2 = if outward { -1.0 } else { 1.0 };
-        // Arrowhead at e1
-        let b1x = e1[0] + dir1 * ux * arrow_len;
-        let b1y = e1[1] + dir1 * uy * arrow_len;
+        let ext = tick_len * 0.35;
         writeln!(
             svg,
-            r#"    <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{stroke}"/>"#,
-            e1[0],
-            e1[1],
-            b1x + px_n * arrow_hw,
-            b1y + py_n * arrow_hw,
-            b1x - px_n * arrow_hw,
-            b1y - py_n * arrow_hw
+            r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="1.05"/>"#,
+            e1[0] - ux * ext,
+            e1[1] - uy * ext,
+            e2[0] + ux * ext,
+            e2[1] + uy * ext
         )
         .ok();
-        // Arrowhead at e2
-        let b2x = e2[0] + dir2 * ux * arrow_len;
-        let b2y = e2[1] + dir2 * uy * arrow_len;
+
+        // NBR 6492 45-degree architectural oblique ticks
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+        let tx = (ux + uy) * inv_sqrt2;
+        let ty = (uy - ux) * inv_sqrt2;
+        let nx_t = -ty;
+        let ny_t = tx;
+        let half_l = tick_len * 0.5;
+        let half_w = (tick_len * 0.11).clamp(0.85, 2.2);
+        for pt in [e1, e2] {
+            let pa = [pt[0] - tx * half_l, pt[1] - ty * half_l];
+            let pb = [pt[0] + tx * half_l, pt[1] + ty * half_l];
+            writeln!(
+                svg,
+                r#"    <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{stroke}"/>"#,
+                pa[0] - nx_t * half_w,
+                pa[1] - ny_t * half_w,
+                pb[0] - nx_t * half_w,
+                pb[1] - ny_t * half_w,
+                pb[0] + nx_t * half_w,
+                pb[1] + ny_t * half_w,
+                pa[0] + nx_t * half_w,
+                pa[1] + ny_t * half_w
+            )
+            .ok();
+        }
+    } else {
         writeln!(
             svg,
-            r#"    <polygon points="{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}" fill="{stroke}"/>"#,
-            e2[0],
-            e2[1],
-            b2x + px_n * arrow_hw,
-            b2y + py_n * arrow_hw,
-            b2x - px_n * arrow_hw,
-            b2y - py_n * arrow_hw
+            r#"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{stroke}" stroke-width="1.05"/>"#,
+            e1[0], e1[1], e2[0], e2[1]
         )
         .ok();
     }
@@ -1215,21 +1408,36 @@ fn render_dimension_svg(
             .filter(|s| !s.is_empty() && *s != "<>");
         let lbl = override_txt
             .map(strip_mtext_formatting)
-            .unwrap_or_else(|| format!("{:.2}", base.actual_measurement));
+            .unwrap_or_else(|| {
+                let s = format!("{:.2}", base.actual_measurement);
+                if decimal_sep == ',' {
+                    s.replace('.', ",")
+                } else {
+                    s
+                }
+            });
         let mut angle_rad = dy.atan2(dx);
         if angle_rad > std::f64::consts::FRAC_PI_2 + 1e-3
             || angle_rad < -std::f64::consts::FRAC_PI_2 - 1e-3
         {
             angle_rad += PI;
         }
+        let raw_w = (lbl.chars().count() as f64) * font_px * 0.56;
+        let (lbl_font, off_mult) = if seg_len > 2.0 && raw_w + tick_len * 0.9 > seg_len {
+            let avail = (seg_len - tick_len * 0.55).max(font_px * 1.35);
+            let shrunk = (font_px * (avail / raw_w.max(1.0)).clamp(0.72, 0.92)).max(8.0);
+            (shrunk, 0.90)
+        } else {
+            (font_px, 0.65)
+        };
         let angle_deg = angle_rad.to_degrees();
         // Normal pointing toward reading-top (up for horizontal, left for vertical)
         let up_nx = angle_rad.sin();
         let up_ny = -angle_rad.cos();
-        let mid_x = 0.5 * (e1[0] + e2[0]) + up_nx * (font_px * 0.65);
-        let mid_y = 0.5 * (e1[1] + e2[1]) + up_ny * (font_px * 0.65);
-        let est_w = (lbl.chars().count() as f64) * font_px * 0.62 + 4.0;
-        let est_h = font_px * 1.15;
+        let mid_x = 0.5 * (e1[0] + e2[0]) + up_nx * (lbl_font * off_mult);
+        let mid_y = 0.5 * (e1[1] + e2[1]) + up_ny * (lbl_font * off_mult);
+        let est_w = (lbl.chars().count() as f64) * lbl_font * 0.60 + 4.0;
+        let est_h = lbl_font * 1.15;
         let rot_attr = if angle_deg.abs() > 0.1 {
             format!(r#" transform="rotate({angle_deg:.2} {mid_x:.2} {mid_y:.2})""#)
         } else {
@@ -1244,7 +1452,7 @@ fn render_dimension_svg(
         .ok();
         writeln!(
             svg,
-            r#"    <text x="{mid_x:.2}" y="{mid_y:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}" text-anchor="middle" dominant-baseline="central"{rot_attr}>{}</text>"#,
+            r#"    <text x="{mid_x:.2}" y="{mid_y:.2}" fill="{stroke}" font-family="sans-serif" font-size="{lbl_font:.1}" text-anchor="middle" dominant-baseline="central"{rot_attr}>{}</text>"#,
             escape_xml(&lbl)
         )
         .ok();

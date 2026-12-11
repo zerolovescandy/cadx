@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::cad::cache::open_cached;
 use crate::cad::geometry::{EntityFilter, RegionFilter};
 use crate::cad::io::{atomic_write_bytes, ensure_safe_output_path, OpenMode, SpaceSelector};
+use crate::cad::locale::CadLocale;
 use crate::cad::plot::{
-    plot_pdf, MarginsMm, Orientation, PaperSelection, PlotLegendEntry, PlotOptions,
+    plot_pdf, MarginsMm, Orientation, PaperSelection, PlotLegendEntry, PlotOptions, PlotStyle,
 };
 use crate::cad::render::{render_png_from_svg, render_svg, RenderOptions};
 use crate::commands::inspect::BoundsDigest;
@@ -46,6 +47,10 @@ pub struct PlotRequest {
     pub include_hidden: bool,
     #[serde(default)]
     pub monochrome: bool,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -121,6 +126,11 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
     let (loaded, _cache_hit) = open_cached(&req.path, mode)?;
     let doc = &loaded.document;
 
+    let eff_style = PlotStyle::parse(req.style.as_deref(), req.monochrome)?;
+    let eff_locale = req
+        .locale
+        .as_deref()
+        .map(|s| CadLocale::parse(Some(s)));
     let plot_opts = PlotOptions {
         space: req.space.clone(),
         filter: req.filter.clone(),
@@ -134,6 +144,8 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
         layer_descriptions: req.layer_descriptions.clone(),
         include_hidden: req.include_hidden,
         monochrome: req.monochrome,
+        style: eff_style,
+        locale: eff_locale,
         title: req.title.clone(),
     };
 
@@ -154,6 +166,8 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
                 show_labels: req.show_labels,
                 include_hidden: req.include_hidden,
                 monochrome: req.monochrome,
+                style: eff_style,
+                locale: eff_locale,
             },
         )?;
         let png_bytes = render_png_from_svg(&render_res.svg)?;

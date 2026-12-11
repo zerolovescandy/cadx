@@ -142,10 +142,12 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
                 None => overall_bounds = Some(b),
             }
         }
-        if let Some(ring) = extract_polygon_from_entity(ent) {
-            let area = ring_area_signed(&ring).abs();
-            if area > 1e-4 {
-                closed_polys.push((h.clone(), ring, area));
+        if !is_non_area_structural_or_sheet_layer(&layer_name) {
+            if let Some(ring) = extract_polygon_from_entity(ent) {
+                let area = ring_area_signed(&ring).abs();
+                if area > 1e-4 {
+                    closed_polys.push((h.clone(), ring, area));
+                }
             }
         }
 
@@ -178,7 +180,10 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
                 zero_len.push(h.clone());
             }
             EntityType::LwPolyline(poly) => {
-                if !poly.is_closed && poly.vertices.len() >= 3 {
+                if !poly.is_closed
+                    && poly.vertices.len() >= 3
+                    && !is_decorative_detail_layer(&layer_name)
+                {
                     let first = poly.vertices.first().unwrap().location;
                     let last = poly.vertices.last().unwrap().location;
                     let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
@@ -193,7 +198,10 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
                 }
             }
             EntityType::Polyline2D(poly) => {
-                if !poly.flags.is_closed() && poly.vertices.len() >= 3 {
+                if !poly.flags.is_closed()
+                    && poly.vertices.len() >= 3
+                    && !is_decorative_detail_layer(&layer_name)
+                {
                     let first = poly.vertices.first().unwrap().location;
                     let last = poly.vertices.last().unwrap().location;
                     let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
@@ -699,6 +707,50 @@ fn detect_unverified_area_labels(
     (verified_count, findings)
 }
 
+fn is_decorative_detail_layer(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    [
+        "PAISAGISMO",
+        "MOBILIARIO",
+        "LOUCAS",
+        "CORTE",
+        "SECAO",
+        "ESCADA",
+        "SIMBOLO",
+        "NORTE",
+        "PROJECAO",
+        "ESQUADRIA",
+        "SOLEIRA",
+        "TABELA",
+        "PRANCHA-",
+        "MARGEM",
+        "CARIMBO",
+    ]
+    .iter()
+    .any(|kw| up.contains(kw))
+}
+
+fn is_non_area_structural_or_sheet_layer(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    [
+        "PRANCHA-",
+        "TABELA",
+        "QUADRO",
+        "CARIMBO",
+        "MARGEM",
+        "HACH",
+        "PAREDE",
+        "ALVENARIA",
+        "ESQUADRIA",
+        "PROJECAO",
+        "SOLEIRA",
+        "SIMBOLO",
+        "NORTE",
+    ]
+    .iter()
+    .any(|kw| up.contains(kw))
+}
+
 fn is_area_layer(name: &str) -> bool {
     let up = name.to_ascii_uppercase();
     [
@@ -710,7 +762,7 @@ fn is_area_layer(name: &str) -> bool {
         "AMBIENTE",
         "SALA",
         "TERRENO",
-        "QUADR",
+        "QUADRA",
         "APP",
     ]
     .iter()

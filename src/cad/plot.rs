@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::f64::consts::PI;
 
-use acadrust::entities::{AttachmentPoint, BoundaryEdge, Dimension, Hatch};
+use acadrust::entities::{AttachmentPoint, Dimension, Hatch};
 use acadrust::objects::ObjectType;
 use acadrust::types::{Color, Vector3};
 use acadrust::{CadDocument, EntityType};
@@ -16,7 +16,8 @@ use crate::cad::geometry::{
     EntityFilter, RegionFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
-use crate::cad::text::strip_mtext_formatting;
+use crate::cad::locale::CadLocale;
+use crate::cad::text::{parse_mtext_styled_lines, strip_mtext_formatting};
 use crate::cad::units::unit_from_code;
 use crate::error::CadxError;
 use crate::output::round4;
@@ -355,6 +356,34 @@ pub struct PlotLegendEntry {
     pub entities: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlotStyle {
+    #[default]
+    Color,
+    Monochrome,
+    Architectural,
+}
+
+impl PlotStyle {
+    pub fn parse(raw: Option<&str>, monochrome: bool) -> Result<Self, CadxError> {
+        if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+            match s.to_ascii_lowercase().as_str() {
+                "architectural" | "arch" | "arq" => Ok(Self::Architectural),
+                "monochrome" | "mono" | "bw" | "pb" => Ok(Self::Monochrome),
+                "color" | "colour" | "cad" => Ok(Self::Color),
+                _ => Err(CadxError::InvalidOperation(format!(
+                    "unsupported plot style '{s}' (use color, monochrome, or architectural)"
+                ))),
+            }
+        } else if monochrome {
+            Ok(Self::Monochrome)
+        } else {
+            Ok(Self::Color)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlotOptions {
     pub space: SpaceSelector,
@@ -369,7 +398,21 @@ pub struct PlotOptions {
     pub layer_descriptions: BTreeMap<String, String>,
     pub include_hidden: bool,
     pub monochrome: bool,
+    pub style: PlotStyle,
+    pub locale: Option<CadLocale>,
     pub title: Option<String>,
+}
+
+impl PlotOptions {
+    pub fn effective_style(&self) -> PlotStyle {
+        if self.style != PlotStyle::Color {
+            self.style
+        } else if self.monochrome {
+            PlotStyle::Monochrome
+        } else {
+            PlotStyle::Color
+        }
+    }
 }
 
 impl Default for PlotOptions {
@@ -387,6 +430,8 @@ impl Default for PlotOptions {
             layer_descriptions: BTreeMap::new(),
             include_hidden: false,
             monochrome: false,
+            style: PlotStyle::Color,
+            locale: None,
             title: None,
         }
     }
@@ -693,7 +738,13 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         .unwrap_or_else(|| resolved_paper.default_margins_abnt());
     margins.validate(page_w_mm, page_h_mm)?;
 
-    let legend_items = build_legend_entries(doc, &selected, &opts.layer_descriptions, opts.monochrome);
+    let eff_style = opts.effective_style();
+    let decimal_sep = opts
+        .locale
+        .map(|l| l.decimal_sep())
+        .unwrap_or_else(|| CadLocale::detect_decimal_sep_from_doc(doc));
+
+    let legend_items = build_legend_entries(doc, &selected, &opts.layer_descriptions, eff_style);
     let legend_public: Vec<PlotLegendEntry> =
         legend_items.iter().map(|i| i.entry.clone()).collect();
 
@@ -701,7 +752,7 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
     let page_h_pt = (page_h_mm * MM_TO_PT) as f32;
 
     let mut content = Content::new();
-    let mut alphas = AlphaRegistry::new(6);
+    let mut alphas = AlphaRegistry::new(7);
 
     // White page background rectangle so viewers render cleanly regardless of theme.
     content.save_state();
@@ -823,7 +874,8 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
             None,
             opts.show_labels,
             opts.include_hidden,
-            opts.monochrome,
+            eff_style,
+            decimal_sep,
             0,
             &mut visited,
             &mut alphas,
@@ -927,7 +979,7 @@ fn build_legend_entries(
     doc: &CadDocument,
     selected: &[&EntityType],
     descriptions: &BTreeMap<String, String>,
-    monochrome: bool,
+    eff_style: PlotStyle,
 ) -> Vec<LegendBuildItem> {
     struct Acc {
         rgb: [f32; 3],
@@ -938,10 +990,10 @@ fn build_legend_entries(
     let mut by_layer: BTreeMap<String, Acc> = BTreeMap::new();
     for ent in selected {
         let layer_name = ent.common().layer.clone();
-        let rgb = if monochrome {
-            [0.07, 0.08, 0.10]
-        } else {
-            resolve_entity_rgb(doc, ent, None, None)
+        let rgb = match eff_style {
+            PlotStyle::Monochrome => [0.07, 0.08, 0.10],
+            PlotStyle::Architectural => resolve_architectural_rgb(doc, ent, None),
+            PlotStyle::Color => resolve_entity_rgb(doc, ent, None, None),
         };
         let lt = effective_linetype(doc, ent, None).to_string();
         let is_fill = matches!(ent, EntityType::Hatch(_) | EntityType::Solid(_));
@@ -1101,6 +1153,7 @@ fn assemble_pdf(
     let page_id = Ref::new(3);
     let content_id = Ref::new(4);
     let font_id = Ref::new(5);
+    let font_bold_id = Ref::new(6);
 
     pdf.catalog(catalog_id).pages(pages_id);
     pdf.pages(pages_id).kids([page_id]).count(1);
@@ -1112,6 +1165,7 @@ fn assemble_pdf(
         page.contents(content_id);
         let mut resources = page.resources();
         resources.fonts().pair(Name(b"F1"), font_id);
+        resources.fonts().pair(Name(b"F2"), font_bold_id);
         if !alphas.by_pct.is_empty() {
             let mut ext = resources.ext_g_states();
             for (name, gs_ref) in alphas.by_pct.values() {
@@ -1122,6 +1176,9 @@ fn assemble_pdf(
 
     pdf.type1_font(font_id)
         .base_font(Name(b"Helvetica"))
+        .encoding_predefined(Name(b"WinAnsiEncoding"));
+    pdf.type1_font(font_bold_id)
+        .base_font(Name(b"Helvetica-Bold"))
         .encoding_predefined(Name(b"WinAnsiEncoding"));
 
     for (&pct, (_, gs_ref)) in &alphas.by_pct {
@@ -1178,7 +1235,8 @@ fn plot_entity(
     parent_rgb: Option<[f32; 3]>,
     show_labels: bool,
     include_hidden: bool,
-    monochrome: bool,
+    eff_style: PlotStyle,
+    decimal_sep: char,
     depth: usize,
     visited: &mut HashSet<String>,
     alphas: &mut AlphaRegistry,
@@ -1188,13 +1246,13 @@ fn plot_entity(
         return 0;
     }
 
-    let rgb = if monochrome {
-        resolve_monochrome_rgb(doc, entity, parent_layer)
-    } else {
-        resolve_entity_rgb(doc, entity, parent_layer, parent_rgb)
+    let rgb = match eff_style {
+        PlotStyle::Monochrome => resolve_monochrome_rgb(doc, entity, parent_layer),
+        PlotStyle::Architectural => resolve_architectural_rgb(doc, entity, parent_layer),
+        PlotStyle::Color => resolve_entity_rgb(doc, entity, parent_layer, parent_rgb),
     };
-    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.13);
-    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.35, 3.0);
+    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.09);
+    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.25, 3.0);
     let opacity = effective_opacity(doc, entity, parent_layer);
     let lt = effective_linetype(doc, entity, parent_layer);
     let dash_pt = linetype_dash_pt(lt);
@@ -1367,7 +1425,17 @@ fn plot_entity(
                 vp.map_pt(xform.apply(s.fourth_corner.x, s.fourth_corner.y)),
                 vp.map_pt(xform.apply(s.third_corner.x, s.third_corner.y)),
             ];
-            draw_filled_polygon_pdf(content, alphas, &pts, rgb, 0.35 * opacity);
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let solid_op = if eff_l.contains("SIMBOLO")
+                || eff_l.contains("NORTE")
+                || eff_l.contains("ESCALA")
+                || eff_l.contains("NIVEL")
+            {
+                0.88 * opacity
+            } else {
+                0.35 * opacity
+            };
+            draw_filled_polygon_pdf(content, alphas, &pts, rgb, solid_op);
             1
         }
         EntityType::Face3D(f) => {
@@ -1381,7 +1449,27 @@ fn plot_entity(
             1
         }
         EntityType::Hatch(hatch) => {
-            let fill_op = (0.30 * opacity).clamp(0.08, 0.85);
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let is_solid = hatch.is_solid
+                || hatch.pattern.name.trim().is_empty()
+                || hatch.pattern.name.trim().eq_ignore_ascii_case("SOLID");
+            let fill_op = if is_solid
+                && (eff_l.contains("PILAR")
+                    || eff_l.contains("ESTRUTURA")
+                    || eff_l.contains("ALVENARIA")
+                    || eff_l.contains("DRYWALL")
+                    || eff_l.contains("PAREDE"))
+            {
+                (0.92 * opacity).clamp(0.20, 0.96)
+            } else if eff_l.contains("ALVENARIA") || eff_l.contains("PAREDE") {
+                (0.75 * opacity).clamp(0.15, 0.90)
+            } else if !is_solid && (eff_l.contains("VEGETACAO") || eff_l.contains("GRAMA")) {
+                (0.34 * opacity).clamp(0.12, 0.44)
+            } else if !is_solid {
+                (0.48 * opacity).clamp(0.12, 0.70)
+            } else {
+                (0.28 * opacity).clamp(0.08, 0.85)
+            };
             plot_hatch_pdf(hatch, xform, vp, rgb, fill_op, alphas, content);
             1
         }
@@ -1390,6 +1478,8 @@ fn plot_entity(
             let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
             let font_pt = ((t.height * eff_scale * MM_TO_PT) as f32).clamp(4.0, 48.0);
             let rot = t.rotation;
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let is_bold = eff_l.contains("TITULO") || eff_l.contains("DESTAQUE");
             draw_text_pdf(
                 content,
                 &t.value,
@@ -1397,6 +1487,7 @@ fn plot_entity(
                 font_pt,
                 rot,
                 rgb,
+                is_bold,
                 false,
                 [1.0, 1.0, 1.0],
                 AttachmentPoint::BottomLeft,
@@ -1406,23 +1497,34 @@ fn plot_entity(
         EntityType::MText(m) if show_labels => {
             let p = vp.map_pt(xform.apply(m.insertion_point.x, m.insertion_point.y));
             let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
-            let clean = strip_mtext_formatting(&m.value);
-            let lines: Vec<&str> = clean.lines().filter(|l| !l.trim().is_empty()).collect();
-            if lines.is_empty() {
+            let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let layer_bold = eff_l.contains("TITULO") || eff_l.contains("DESTAQUE");
+            let styled_lines = parse_mtext_styled_lines(&m.value);
+            if styled_lines.is_empty() {
                 return 0;
             }
-            let mut font_pt = ((m.height * eff_scale * MM_TO_PT) as f32).clamp(4.0, 48.0);
-            let mut max_line_w = lines
+            let mut base_pt = ((m.height * eff_scale * MM_TO_PT) as f32).clamp(4.0, 48.0);
+            let mut max_line_w = styled_lines
                 .iter()
-                .map(|l| helvetica_text_width_pt(l, font_pt))
+                .map(|sl| {
+                    helvetica_text_width_pt(
+                        &sl.text,
+                        (base_pt * sl.height_scale as f32).clamp(3.2, 48.0),
+                    )
+                })
                 .fold(0.0_f32, f32::max);
             if m.rectangle_width > 0.0 {
                 let max_w_pt = (m.rectangle_width * eff_scale * MM_TO_PT) as f32;
                 if max_line_w > max_w_pt && max_line_w > 1.0 {
-                    font_pt = (font_pt * (max_w_pt / max_line_w)).max(3.5);
-                    max_line_w = lines
+                    base_pt = (base_pt * (max_w_pt / max_line_w)).max(3.5);
+                    max_line_w = styled_lines
                         .iter()
-                        .map(|l| helvetica_text_width_pt(l, font_pt))
+                        .map(|sl| {
+                            helvetica_text_width_pt(
+                                &sl.text,
+                                (base_pt * sl.height_scale as f32).clamp(3.2, 48.0),
+                            )
+                        })
                         .fold(0.0_f32, f32::max);
                 }
             }
@@ -1431,43 +1533,60 @@ fn plot_entity(
                 _ => [1.0, 1.0, 1.0],
             };
             let has_mask = m.background_fill_flags != 0;
-            let line_h = font_pt * 1.25;
-            let n_lines = lines.len().max(1) as f32;
+            let line_metrics: Vec<(f32, f32)> = styled_lines
+                .iter()
+                .map(|sl| {
+                    let fpt = (base_pt * sl.height_scale as f32).clamp(3.2, 48.0);
+                    (fpt, fpt * 0.72)
+                })
+                .collect();
+            let first_cap = line_metrics.first().map(|m| m.1).unwrap_or(base_pt * 0.72);
+            let inter_step_sum: f32 = line_metrics
+                .iter()
+                .take(line_metrics.len().saturating_sub(1))
+                .map(|(fpt, _)| fpt * 1.25)
+                .sum();
+            let visual_h = first_cap + inter_step_sum;
+            let pad_x = (base_pt * 0.30).clamp(2.0, 4.5);
+            let pad_y = (base_pt * 0.25).clamp(1.5, 3.5);
             let rot = (m.rotation).clamp(-2.0 * PI, 2.0 * PI);
 
-            let block_w = max_line_w + 6.0;
-            let block_h = n_lines * line_h + 4.0;
-
-            let dx_block = match m.attachment_point {
+            let x_left_block = match m.attachment_point {
                 AttachmentPoint::TopCenter
                 | AttachmentPoint::MiddleCenter
-                | AttachmentPoint::BottomCenter => -block_w * 0.5,
+                | AttachmentPoint::BottomCenter => p[0] - max_line_w * 0.5,
                 AttachmentPoint::TopRight
                 | AttachmentPoint::MiddleRight
-                | AttachmentPoint::BottomRight => -block_w,
-                _ => 0.0,
+                | AttachmentPoint::BottomRight => p[0] - max_line_w,
+                _ => p[0],
             };
-            let dy_block = match m.attachment_point {
+            let y_top_cap = match m.attachment_point {
                 AttachmentPoint::TopLeft
                 | AttachmentPoint::TopCenter
-                | AttachmentPoint::TopRight => -block_h,
+                | AttachmentPoint::TopRight => p[1],
                 AttachmentPoint::MiddleLeft
                 | AttachmentPoint::MiddleCenter
-                | AttachmentPoint::MiddleRight => -block_h * 0.5,
-                _ => 0.0,
+                | AttachmentPoint::MiddleRight => p[1] + 0.5 * visual_h,
+                _ => p[1] + visual_h,
             };
 
-            if has_mask && !lines.is_empty() {
+            if has_mask {
                 content.save_state();
                 content.set_fill_rgb(mask_rgb[0], mask_rgb[1], mask_rgb[2]);
-                content.rect(p[0] + dx_block - 2.0, p[1] + dy_block, block_w + 4.0, block_h);
+                content.rect(
+                    x_left_block - pad_x,
+                    y_top_cap - visual_h - pad_y,
+                    max_line_w + 2.0 * pad_x,
+                    visual_h + 2.0 * pad_y,
+                );
                 content.fill_nonzero();
                 content.restore_state();
             }
 
-            for (idx, line) in lines.iter().enumerate() {
-                let y_line = p[1] + dy_block + block_h - 3.0 - ((idx as f32) + 0.85) * line_h;
-                let line_w = helvetica_text_width_pt(line, font_pt);
+            let mut cur_y_baseline = y_top_cap - first_cap;
+            for (idx, sl) in styled_lines.iter().enumerate() {
+                let (fpt, _) = line_metrics[idx];
+                let line_w = helvetica_text_width_pt(&sl.text, fpt);
                 let x_line = match m.attachment_point {
                     AttachmentPoint::TopCenter
                     | AttachmentPoint::MiddleCenter
@@ -1479,15 +1598,19 @@ fn plot_entity(
                 };
                 draw_text_pdf(
                     content,
-                    line,
-                    [x_line, y_line],
-                    font_pt,
+                    &sl.text,
+                    [x_line, cur_y_baseline],
+                    fpt,
                     rot,
                     rgb,
+                    layer_bold || sl.bold,
                     false,
                     mask_rgb,
                     AttachmentPoint::BottomLeft,
                 );
+                if idx + 1 < line_metrics.len() {
+                    cur_y_baseline -= fpt * 1.25;
+                }
             }
             1
         }
@@ -1496,7 +1619,17 @@ fn plot_entity(
                 .to_meters
                 .unwrap_or(1.0)
                 .max(1e-6);
-            plot_dimension_pdf(dim, xform, vp, unit_to_m, rgb, show_labels, alphas, content);
+            plot_dimension_pdf(
+                dim,
+                xform,
+                vp,
+                unit_to_m,
+                decimal_sep,
+                rgb,
+                show_labels,
+                alphas,
+                content,
+            );
             1
         }
         EntityType::Point(pt) => {
@@ -1544,7 +1677,8 @@ fn plot_entity(
                         Some(rgb),
                         show_labels,
                         include_hidden,
-                        monochrome,
+                        eff_style,
+                        decimal_sep,
                         depth + 1,
                         visited,
                         alphas,
@@ -1567,6 +1701,7 @@ fn plot_entity(
                         7.0,
                         0.0,
                         rgb,
+                        false,
                         false,
                         [1.0, 1.0, 1.0],
                         AttachmentPoint::BottomLeft,
@@ -1591,10 +1726,13 @@ fn plot_entity(
             let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
             let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
 
-            apply_stroke_style(content, alphas, rgb, lw_pt.min(0.40), opacity, dash_pt);
-            content.rect(rx, ry, rw, rh);
-            content.stroke();
-            content.restore_state();
+            let vp_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            if !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS" {
+                apply_stroke_style(content, alphas, rgb, lw_pt.min(0.40), opacity, dash_pt);
+                content.rect(rx, ry, rw, rh);
+                content.stroke();
+                content.restore_state();
+            }
 
             let s = v.height / v.view_height;
             let mcx = v.view_target.x + v.view_center.x;
@@ -1633,7 +1771,8 @@ fn plot_entity(
                     None,
                     show_labels,
                     include_hidden,
-                    monochrome,
+                    eff_style,
+                    decimal_sep,
                     depth + 1,
                     visited,
                     alphas,
@@ -1740,6 +1879,7 @@ fn draw_text_pdf(
     font_pt: f32,
     rot_rad: f64,
     rgb: [f32; 3],
+    bold: bool,
     _bg_mask: bool,
     _mask_rgb: [f32; 3],
     _attach: AttachmentPoint,
@@ -1750,10 +1890,11 @@ fn draw_text_pdf(
     }
     let bytes = to_winansi_bytes(trimmed);
     let (sin_r, cos_r) = (rot_rad as f32).sin_cos();
+    let font_name = if bold { Name(b"F2") } else { Name(b"F1") };
     content.save_state();
     content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
     content.begin_text();
-    content.set_font(Name(b"F1"), font_pt);
+    content.set_font(font_name, font_pt);
     content.set_text_matrix([cos_r, sin_r, -sin_r, cos_r, pos[0], pos[1]]);
     content.show(Str(&bytes));
     content.end_text();
@@ -1804,40 +1945,61 @@ fn plot_hatch_pdf(
     alphas: &mut AlphaRegistry,
     content: &mut Content,
 ) {
-    for path in &hatch.paths {
-        for edge in &path.edges {
-            match edge {
-                BoundaryEdge::Polyline(pe) => {
-                    let raw: Vec<([f64; 2], f64)> =
-                        pe.vertices.iter().map(|v| ([v.x, v.y], v.z)).collect();
-                    let pts = sample_bulge_poly_pdf(&raw, pe.is_closed, xform, vp);
-                    draw_filled_polygon_pdf(content, alphas, &pts, rgb, opacity);
-                }
-                BoundaryEdge::Line(le) => {
-                    let p1 = vp.map_pt(xform.apply(le.start.x, le.start.y));
-                    let p2 = vp.map_pt(xform.apply(le.end.x, le.end.y));
-                    apply_stroke_style(content, alphas, rgb, 0.5, opacity, None);
-                    content.move_to(p1[0], p1[1]);
-                    content.line_to(p2[0], p2[1]);
-                    content.stroke();
-                    content.restore_state();
-                }
-                BoundaryEdge::CircularArc(ae) => {
-                    let sweep = arc_sweep_radians(ae.start_angle, ae.end_angle);
-                    let steps = 20usize;
-                    let mut pts = Vec::with_capacity(steps + 1);
-                    for i in 0..=steps {
-                        let a = ae.start_angle + sweep * (i as f64) / (steps as f64);
-                        let wx = ae.center.x + ae.radius * a.cos();
-                        let wy = ae.center.y + ae.radius * a.sin();
-                        pts.push(vp.map_pt(xform.apply(wx, wy)));
-                    }
-                    draw_polyline_pdf(content, alphas, &pts, false, rgb, 0.5, opacity, None);
-                }
-                _ => {}
-            }
-        }
+    let rings = crate::cad::arch::extract_hatch_rings(hatch);
+    if rings.is_empty() {
+        return;
     }
+    let is_solid = hatch.is_solid
+        || hatch.pattern.name.trim().is_empty()
+        || hatch.pattern.name.trim().eq_ignore_ascii_case("SOLID");
+
+    if is_solid {
+        content.save_state();
+        content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+        if let Some(gs) = alphas.name_for(opacity) {
+            content.set_parameters(Name(gs.as_bytes()));
+        }
+        for ring in &rings {
+            if ring.len() < 3 {
+                continue;
+            }
+            let p0 = vp.map_pt(xform.apply(ring[0][0], ring[0][1]));
+            content.move_to(p0[0], p0[1]);
+            for pt in &ring[1..] {
+                let p = vp.map_pt(xform.apply(pt[0], pt[1]));
+                content.line_to(p[0], p[1]);
+            }
+            content.close_path();
+        }
+        content.fill_even_odd();
+        content.restore_state();
+        return;
+    }
+
+    let segs = crate::cad::arch::generate_hatch_pattern_segments(
+        &rings,
+        &hatch.pattern.name,
+        hatch.pattern_scale,
+        hatch.pattern_angle,
+    );
+    if segs.is_empty() {
+        return;
+    }
+    let pat_u = hatch.pattern.name.trim().to_ascii_uppercase();
+    let stroke_w = if matches!(pat_u.as_str(), "GRASS" | "AR-SAND" | "DOTS") {
+        0.16
+    } else {
+        0.22
+    };
+    apply_stroke_style(content, alphas, rgb, stroke_w, opacity, None);
+    for (a, b) in segs {
+        let pa = vp.map_pt(xform.apply(a[0], a[1]));
+        let pb = vp.map_pt(xform.apply(b[0], b[1]));
+        content.move_to(pa[0], pa[1]);
+        content.line_to(pb[0], pb[1]);
+    }
+    content.stroke();
+    content.restore_state();
 }
 
 fn dim_endpoints_and_axis_pdf(dim: &Dimension) -> (Vector3, Vector3, Vector3, [f64; 2]) {
@@ -1884,28 +2046,13 @@ fn dim_endpoints_and_axis_pdf(dim: &Dimension) -> (Vector3, Vector3, Vector3, [f
     }
 }
 
-fn draw_filled_triangle_pdf(
-    content: &mut Content,
-    p0: [f32; 2],
-    p1: [f32; 2],
-    p2: [f32; 2],
-    rgb: [f32; 3],
-) {
-    content.save_state();
-    content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
-    content.move_to(p0[0], p0[1]);
-    content.line_to(p1[0], p1[1]);
-    content.line_to(p2[0], p2[1]);
-    content.close_path();
-    content.fill_nonzero();
-    content.restore_state();
-}
-
+#[allow(clippy::too_many_arguments)]
 fn plot_dimension_pdf(
     dim: &Dimension,
     xform: &Mat2D,
     vp: &mut PdfViewport,
     unit_to_m: f64,
+    decimal_sep: char,
     rgb: [f32; 3],
     show_labels: bool,
     alphas: &mut AlphaRegistry,
@@ -1928,16 +2075,15 @@ fn plot_dimension_pdf(
     let dy = e2[1] - e1[1];
     let seg_len = dx.hypot(dy);
     let eff_scale = xform.scale_factor() * vp.scale_mm_per_unit;
-    let world_dim_text = 0.22 / unit_to_m;
-    let world_arrow = 0.24 / unit_to_m;
-    let font_pt = ((world_dim_text * eff_scale * MM_TO_PT) as f32)
-        .clamp(7.5, 32.0)
-        .min((seg_len * 0.28).max(7.5));
-    let arrow_len = ((world_arrow * eff_scale * MM_TO_PT) as f32)
-        .clamp(6.5, 28.0)
-        .min((seg_len * 0.24).max(5.5));
+    let world_dim_text = 0.18 / unit_to_m;
+    let world_tick = 0.16 / unit_to_m;
+    let font_pt = ((world_dim_text * eff_scale * MM_TO_PT) as f32).clamp(7.5, 28.0);
+    let tick_len = ((world_tick * eff_scale * MM_TO_PT) as f32)
+        .clamp(6.0, 20.0)
+        .min((seg_len * 0.28).max(5.0));
 
-    // Solid extension lines (linhas de chamada)
+    // Short fixed-length extension lines (linhas de chamada curtas padrão escritório)
+    let max_ext = (tick_len * 2.5).clamp(14.0, 32.0);
     for (a, b) in [(s1, e1), (s2, e2)] {
         let vx = b[0] - a[0];
         let vy = b[1] - a[1];
@@ -1945,52 +2091,59 @@ fn plot_dimension_pdf(
         if vlen > 2.0 {
             let ux = vx / vlen;
             let uy = vy / vlen;
-            let gap = (font_pt * 0.28).clamp(2.5, 9.0).min(vlen * 0.20);
-            let overshoot = (font_pt * 0.42).clamp(3.5, 13.0);
+            let gap = (font_pt * 0.30).clamp(2.5, 8.0).min(vlen * 0.25);
+            let start_dist = (vlen - max_ext).max(gap);
+            let overshoot = (tick_len * 0.45).clamp(3.0, 9.0);
             draw_polyline_pdf(
                 content,
                 alphas,
                 &[
-                    [a[0] + ux * gap, a[1] + uy * gap],
+                    [a[0] + ux * start_dist, a[1] + uy * start_dist],
                     [b[0] + ux * overshoot, b[1] + uy * overshoot],
                 ],
                 false,
                 rgb,
-                0.50,
+                0.42,
                 0.85,
                 None,
             );
         }
     }
 
-    // Solid continuous dimension line (linha de cota)
-    draw_polyline_pdf(content, alphas, &[e1, e2], false, rgb, 0.75, 1.0, None);
-
+    // Solid continuous dimension line with architectural overshoot past extension lines
     if seg_len > 2.0 {
         let ux = dx / seg_len;
         let uy = dy / seg_len;
         let px_n = -uy;
         let py_n = ux;
-        let arrow_hw = arrow_len * 0.30;
-        let outward = seg_len >= 2.6 * arrow_len;
-        let dir1 = if outward { 1.0_f32 } else { -1.0_f32 };
-        let dir2 = if outward { -1.0_f32 } else { 1.0_f32 };
-        let b1 = [e1[0] + dir1 * ux * arrow_len, e1[1] + dir1 * uy * arrow_len];
-        draw_filled_triangle_pdf(
-            content,
-            e1,
-            [b1[0] + px_n * arrow_hw, b1[1] + py_n * arrow_hw],
-            [b1[0] - px_n * arrow_hw, b1[1] - py_n * arrow_hw],
-            rgb,
-        );
-        let b2 = [e2[0] + dir2 * ux * arrow_len, e2[1] + dir2 * uy * arrow_len];
-        draw_filled_triangle_pdf(
-            content,
-            e2,
-            [b2[0] + px_n * arrow_hw, b2[1] + py_n * arrow_hw],
-            [b2[0] - px_n * arrow_hw, b2[1] - py_n * arrow_hw],
-            rgb,
-        );
+        let ext = tick_len * 0.35;
+        let p_start = [e1[0] - ux * ext, e1[1] - uy * ext];
+        let p_end = [e2[0] + ux * ext, e2[1] + uy * ext];
+        draw_polyline_pdf(content, alphas, &[p_start, p_end], false, rgb, 0.55, 1.0, None);
+
+        // NBR 6492 45-degree architectural oblique ticks (traço oblíquo 45° espesso)
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        let tx = (ux + px_n) * inv_sqrt2;
+        let ty = (uy + py_n) * inv_sqrt2;
+        let nx_t = -ty;
+        let ny_t = tx;
+        let half_l = tick_len * 0.5;
+        let half_w = (tick_len * 0.11).clamp(0.65, 1.8);
+        for pt in [e1, e2] {
+            let pa = [pt[0] - tx * half_l, pt[1] - ty * half_l];
+            let pb = [pt[0] + tx * half_l, pt[1] + ty * half_l];
+            content.save_state();
+            content.set_fill_rgb(rgb[0], rgb[1], rgb[2]);
+            content.move_to(pa[0] - nx_t * half_w, pa[1] - ny_t * half_w);
+            content.line_to(pb[0] - nx_t * half_w, pb[1] - ny_t * half_w);
+            content.line_to(pb[0] + nx_t * half_w, pb[1] + ny_t * half_w);
+            content.line_to(pa[0] + nx_t * half_w, pa[1] + ny_t * half_w);
+            content.close_path();
+            content.fill_nonzero();
+            content.restore_state();
+        }
+    } else {
+        draw_polyline_pdf(content, alphas, &[e1, e2], false, rgb, 0.55, 1.0, None);
     }
 
     if show_labels {
@@ -2000,38 +2153,54 @@ fn plot_dimension_pdf(
             .filter(|s| !s.is_empty() && *s != "<>");
         let lbl = override_txt
             .map(strip_mtext_formatting)
-            .unwrap_or_else(|| format!("{:.2}", base.actual_measurement));
+            .unwrap_or_else(|| {
+                let s = format!("{:.2}", base.actual_measurement);
+                if decimal_sep == ',' {
+                    s.replace('.', ",")
+                } else {
+                    s
+                }
+            });
         let mut angle_rad = (dy as f64).atan2(dx as f64);
         if angle_rad > std::f64::consts::FRAC_PI_2 + 1e-3
             || angle_rad < -std::f64::consts::FRAC_PI_2 - 1e-3
         {
             angle_rad += PI;
         }
+        let raw_w = helvetica_text_width_pt(&lbl, font_pt);
+        let (lbl_font, off_mult) = if seg_len > 2.0 && raw_w + tick_len * 0.9 > seg_len {
+            let avail = (seg_len - tick_len * 0.55).max(font_pt * 1.35);
+            let shrunk = (font_pt * (avail / raw_w.max(1.0)).clamp(0.72, 0.92)).max(6.2);
+            (shrunk, 0.88_f32)
+        } else {
+            (font_pt, 0.62_f32)
+        };
         let (sin_r, cos_r) = (angle_rad as f32).sin_cos();
         // Normal toward reading-top in PDF (+Y up): (-sin_r, cos_r)
-        let mid_x = 0.5 * (e1[0] + e2[0]) - sin_r * (font_pt * 0.62);
-        let mid_y = 0.5 * (e1[1] + e2[1]) + cos_r * (font_pt * 0.62);
-        let text_w = helvetica_text_width_pt(&lbl, font_pt);
-        let est_w = text_w + 4.0;
-        let est_h = font_pt * 1.15;
+        let mid_x = 0.5 * (e1[0] + e2[0]) - sin_r * (lbl_font * off_mult);
+        let mid_y = 0.5 * (e1[1] + e2[1]) + cos_r * (lbl_font * off_mult);
+        let text_w = helvetica_text_width_pt(&lbl, lbl_font);
+        let est_w = text_w + 3.5;
+        let est_h = lbl_font * 1.15;
         content.save_state();
         content.set_fill_rgb(1.0, 1.0, 1.0);
         content.transform([cos_r, sin_r, -sin_r, cos_r, mid_x, mid_y]);
-        content.rect(-est_w * 0.5, -font_pt * 0.42, est_w, est_h);
+        content.rect(-est_w * 0.5, -lbl_font * 0.42, est_w, est_h);
         content.fill_nonzero();
         content.restore_state();
 
         let pos = [
-            mid_x - text_w * 0.5 * cos_r + (font_pt * 0.32) * sin_r,
-            mid_y - text_w * 0.5 * sin_r - (font_pt * 0.32) * cos_r,
+            mid_x - text_w * 0.5 * cos_r + (lbl_font * 0.32) * sin_r,
+            mid_y - text_w * 0.5 * sin_r - (lbl_font * 0.32) * cos_r,
         ];
         draw_text_pdf(
             content,
             &lbl,
             pos,
-            font_pt,
+            lbl_font,
             angle_rad,
             rgb,
+            false,
             false,
             [1.0, 1.0, 1.0],
             AttachmentPoint::BottomCenter,
@@ -2123,16 +2292,69 @@ fn resolve_monochrome_rgb(
 ) -> [f32; 3] {
     let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
     let lw_mm = effective_line_weight_mm(doc, entity, parent_layer);
+    let is_solid_hatch = matches!(
+        entity,
+        EntityType::Hatch(h)
+            if h.is_solid
+                || h.pattern.name.trim().is_empty()
+                || h.pattern.name.trim().eq_ignore_ascii_case("SOLID")
+    );
     if eff_layer.contains("VIEWPORT") {
-        [0.60, 0.62, 0.65]
-    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
-        [0.20, 0.20, 0.20]
+        [0.69, 0.71, 0.73]
+    } else if (eff_layer.contains("PILAR") || eff_layer.contains("ESTRUTURA")) && is_solid_hatch {
+        [0.23, 0.25, 0.28]
+    } else if eff_layer.contains("DRYWALL") && eff_layer.contains("HACH") {
+        [0.89, 0.90, 0.92]
+    } else if eff_layer.contains("ALVENARIA") && eff_layer.contains("HACH") {
+        if is_solid_hatch {
+            [0.80, 0.82, 0.85]
+        } else {
+            [0.29, 0.31, 0.34]
+        }
+    } else if eff_layer.contains("HACH") {
+        [0.71, 0.74, 0.77]
+    } else if eff_layer.contains("MOBILIARIO") || eff_layer.contains("LOUCAS") {
+        [0.32, 0.35, 0.40]
+    } else if eff_layer.contains("COTA") || eff_layer.contains("DIM") || eff_layer.contains("SOLEIRA")
+    {
+        [0.18, 0.20, 0.22]
+    } else if eff_layer.contains("CARIMBO-LBL") || eff_layer.ends_with("-LBL") {
+        [0.38, 0.41, 0.45]
+    } else if eff_layer.contains("ESQUADRIA") || eff_layer.contains("PROJECAO") {
+        [0.12, 0.14, 0.16]
     } else if eff_layer.contains("MARGEM") && matches!(entity.common().color, Color::Index(8)) {
         [0.45, 0.47, 0.50]
-    } else if eff_layer.contains("PAREDE") || lw_mm >= 0.30 {
+    } else if eff_layer.contains("PAREDE")
+        || eff_layer.contains("TITULO")
+        || eff_layer.contains("CORTE")
+        || eff_layer.contains("SECAO")
+        || eff_layer.contains("PILAR")
+        || lw_mm >= 0.45
+    {
         [0.0, 0.0, 0.0]
     } else {
-        [0.07, 0.08, 0.10]
+        [0.07, 0.07, 0.07]
+    }
+}
+
+fn resolve_architectural_rgb(
+    doc: &CadDocument,
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+) -> [f32; 3] {
+    let eff_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+    if eff_layer.contains("COTA") || eff_layer.contains("DIM") {
+        [0.66, 0.20, 0.18]
+    } else if (eff_layer.contains("VEGETACAO") && eff_layer.contains("HACH"))
+        || eff_layer.contains("GRAMA")
+    {
+        [0.76, 0.80, 0.74]
+    } else if eff_layer.contains("PAISAGISMO") || eff_layer.contains("VEGETACAO") {
+        [0.38, 0.46, 0.39]
+    } else if eff_layer.contains("CORTE") || eff_layer.contains("SECAO") {
+        [0.0, 0.0, 0.0]
+    } else {
+        resolve_monochrome_rgb(doc, entity, parent_layer)
     }
 }
 

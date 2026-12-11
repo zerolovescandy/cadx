@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::cad::cache::open_cached;
 use crate::cad::geometry::{EntityFilter, RegionFilter};
 use crate::cad::io::{atomic_write_bytes, ensure_safe_output_path, OpenMode, SpaceSelector};
+use crate::cad::locale::CadLocale;
+use crate::cad::plot::PlotStyle;
 use crate::cad::render::{render_png_from_svg, render_svg, RenderOptions};
 use crate::cad::units::unit_from_code;
 use crate::commands::inspect::BoundsDigest;
@@ -58,6 +60,10 @@ pub struct PreviewRequest {
     pub include_hidden: bool,
     #[serde(default)]
     pub monochrome: bool,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
     #[serde(default)]
     pub strict: bool,
 }
@@ -124,6 +130,11 @@ pub fn run(req: &PreviewRequest) -> Result<PreviewResponse, CadxError> {
     let (loaded, _) = open_cached(&req.path, mode)?;
     let doc = &loaded.document;
 
+    let eff_style = PlotStyle::parse(req.style.as_deref(), req.monochrome)?;
+    let eff_locale = req
+        .locale
+        .as_deref()
+        .map(|s| CadLocale::parse(Some(s)));
     let opts = RenderOptions {
         space: req.space.clone(),
         filter: req.filter.clone(),
@@ -135,6 +146,8 @@ pub fn run(req: &PreviewRequest) -> Result<PreviewResponse, CadxError> {
         show_labels: req.show_labels,
         include_hidden: req.include_hidden,
         monochrome: req.monochrome,
+        style: eff_style,
+        locale: eff_locale,
     };
 
     let result = render_svg(doc, &opts)?;

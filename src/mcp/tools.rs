@@ -281,7 +281,8 @@ fn ops_item_schema() -> Value {
                     "rotation_deg": { "type": "number" },
                     "attachment": { "type": "string" },
                     "background_mask": { "type": "boolean" },
-                    "text_frame": { "type": "boolean" }
+                    "text_frame": { "type": "boolean" },
+                    "locale": { "type": "string", "description": "Optional regional locale (pt-BR, en-CA, fr-CA, en-US, en-GB, es) overriding set_locale" }
                 },
                 "required": ["op", "height"]
             }
@@ -439,7 +440,7 @@ fn ops_item_schema() -> Value {
         "properties": {
             "op": { "const": "configure_layout" },
             "layout_name": { "type": "string", "default": "Prancha A0" },
-            "paper": { "type": "string", "default": "A0", "description": "ABNT/ISO sheet size: A0 (default), A1, A2, A3, A4, or WxH in mm" },
+            "paper": { "type": "string", "default": "A0", "description": "ABNT/ISO sheet size: 'auto' (picks A3/A2/A1/A0 fitting scale), A0 (default), A1, A2, A3, A4, or WxH in mm" },
             "orientation": { "type": "string", "enum": ["auto", "portrait", "landscape"], "default": "landscape" },
             "margin_left_mm": { "type": "number", "default": 25.0 },
             "margin_top_mm": { "type": "number", "default": 10.0 },
@@ -451,11 +452,290 @@ fn ops_item_schema() -> Value {
             "author": { "type": "string" },
             "sheet": { "type": "string" },
             "date": { "type": "string" },
+            "client": { "type": "string" },
+            "address": { "type": "string" },
+            "registration": { "type": "string" },
+            "discipline": { "type": "string" },
+            "phase": { "type": "string" },
+            "revision": { "type": "string" },
+            "office": { "type": "string" },
+            "area_table_layers": { "type": "array", "items": { "type": "string" }, "description": "Optional Model-Space polygon layers (e.g. ['ARQ-PISO','ARQ-VEGETACAO']) to tabulate cleanly in the right-hand technical column above the Carimbo" },
+            "area_table_title": { "type": "string", "default": "QUADRO DE AREAS" },
+            "sheet_template": { "type": "string", "enum": ["executive", "compact", "minimal"], "default": "executive", "description": "Title block preset: executive (full ABNT/Baggio-inspired with giant sheet badge), compact (48mm), minimal (30mm)" },
+            "locale": { "type": "string", "description": "Optional regional locale (pt-BR, en-CA, fr-CA, en-US, en-GB, es)" },
+            "include_legend_box": { "type": "boolean", "default": false, "description": "Auto-generate Graphic Swatch Legend (walls, columns, projections, sections, permeable area) in the right technical column" },
+            "notes": { "type": "array", "items": { "type": "string" }, "description": "Concise architectural general notes rendered at top-right of the technical column" },
+            "revisions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["rev", "date", "description"],
+                    "properties": {
+                        "rev": { "type": "string" },
+                        "date": { "type": "string" },
+                        "description": { "type": "string" }
+                    }
+                },
+                "description": "Revision control rows docked directly above the Carimbo"
+            },
             "draw_frame": { "type": "boolean", "default": true },
             "draw_title_block": { "type": "boolean", "default": true },
             "create_viewport": { "type": "boolean", "default": true }
         },
         "required": ["op"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "set_locale" },
+            "locale": { "type": "string", "description": "Regional formatting & language preset: pt-BR (cm, comma), en-CA/en-GB (mm, dot), fr-CA (mm, comma), en-US (in, dot), es (cm, comma)" }
+        },
+        "required": ["op", "locale"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_walls" },
+            "segments": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["start", "end"] } },
+            "openings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["kind", "center", "width"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["door", "window", "opening"] },
+                        "center": pt,
+                        "width": { "type": "number" },
+                        "angle_deg": { "type": "number", "default": 0.0 },
+                        "thickness": { "type": "number" },
+                        "swing_side": { "type": "integer", "default": 1 },
+                        "hinge_side": { "type": "integer", "default": -1 },
+                        "draw_threshold": { "type": "boolean", "default": true },
+                        "door_type": { "type": "string", "enum": ["hinged", "sliding", "double"], "default": "hinged" },
+                        "tag": { "type": "string" },
+                        "opening_height": { "type": "number" },
+                        "sill_height": { "type": "number" },
+                        "show_label": { "type": "boolean", "default": true }
+                    }
+                }
+            },
+            "thickness": { "type": "number", "default": 0.15 },
+            "wall_layer": { "type": "string", "default": "ARQ-PAREDE" },
+            "hatch_layer": { "type": "string", "default": "ARQ-ALVENARIA-HACH" },
+            "esquadria_layer": { "type": "string", "default": "ARQ-ESQUADRIA" },
+            "soleira_layer": { "type": "string", "default": "ARQ-SOLEIRA" },
+            "wall_style": { "type": "string", "enum": ["ansi31", "solid", "drywall"], "default": "ansi31", "description": "Wall fill style: solid (contemporary #cfd4da infill + 0.50mm cut line), ansi31 (classic diagonal masonry hatch), drywall (0.30mm cut + spaced hatch)" },
+            "hatch_pattern": { "type": "string", "default": "ANSI31" },
+            "hatch_scale": { "type": "number", "default": 0.40 },
+            "hatch_angle_deg": { "type": "number", "default": 45.0 },
+            "locale": { "type": "string" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "segments"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_door" },
+            "center": pt,
+            "width": { "type": "number" },
+            "thickness": { "type": "number", "default": 0.15 },
+            "angle_deg": { "type": "number", "default": 0.0 },
+            "swing_side": { "type": "integer", "default": 1 },
+            "hinge_side": { "type": "integer", "default": -1 },
+            "draw_threshold": { "type": "boolean", "default": true },
+            "door_type": { "type": "string", "enum": ["hinged", "sliding", "double"], "default": "hinged" },
+            "tag": { "type": "string" },
+            "opening_height": { "type": "number" },
+            "show_label": { "type": "boolean", "default": true },
+            "locale": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-ESQUADRIA" },
+            "soleira_layer": { "type": "string", "default": "ARQ-SOLEIRA" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "center", "width"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_window" },
+            "center": pt,
+            "width": { "type": "number" },
+            "thickness": { "type": "number", "default": 0.15 },
+            "angle_deg": { "type": "number", "default": 0.0 },
+            "swing_side": { "type": "integer", "default": 1 },
+            "tag": { "type": "string" },
+            "opening_height": { "type": "number" },
+            "sill_height": { "type": "number" },
+            "show_label": { "type": "boolean", "default": true },
+            "locale": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-ESQUADRIA" },
+            "soleira_layer": { "type": "string", "default": "ARQ-SOLEIRA" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "center", "width"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_shrub" },
+            "center": pt,
+            "radius": { "type": "number" },
+            "style": { "type": "string", "enum": ["architectural", "canopy", "deciduous", "bush", "bush_dense", "palm"], "default": "architectural" },
+            "layer": { "type": "string", "default": "ARQ-PAISAGISMO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "center", "radius"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_level_mark" },
+            "position": pt,
+            "elevation": { "type": "string" },
+            "radius": { "type": "number", "default": 0.14 },
+            "locale": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-SIMBOLO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position", "elevation"]
+    }));
+    variants.push(json!({
+        "description": "Only add a graphical scale bar when explicitly requested by the user",
+        "properties": {
+            "op": { "const": "add_scale_bar" },
+            "position": pt,
+            "total_length": { "type": "number", "default": 5.0 },
+            "divisions": { "type": "integer", "default": 5 },
+            "bar_height": { "type": "number", "default": 0.16 },
+            "unit_label": { "type": "string", "default": "m" },
+            "layer": { "type": "string", "default": "ARQ-SIMBOLO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_view_title" },
+            "position": pt,
+            "title": { "type": "string" },
+            "scale_label": { "type": "string" },
+            "number": { "type": "string", "default": "01" },
+            "subtitle": { "type": "string", "description": "Optional subtitle appended after scale (e.g. 'NIVEL +0,15 m')" },
+            "show_circle": { "type": "boolean", "default": true, "description": "Set false for clean editorial underline title without callout circle" },
+            "layer": { "type": "string", "default": "ARQ-TEXTO" },
+            "height": { "type": "number", "default": 0.28 },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position", "title", "scale_label"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_north_arrow" },
+            "position": pt,
+            "radius": { "type": "number", "default": 0.45 },
+            "rotation_deg": { "type": "number", "default": 0.0 },
+            "style": { "type": "string", "enum": ["architectural", "chevron", "compass"], "default": "architectural" },
+            "layer": { "type": "string", "default": "ARQ-SIMBOLO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_entry_arrow" },
+            "position": pt,
+            "angle_deg": { "type": "number", "default": 90.0 },
+            "size": { "type": "number", "default": 0.50 },
+            "label": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-SIMBOLO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position"]
+    }));
+    variants.push(json!({
+        "properties": {
+            "op": { "const": "add_area_table" },
+            "position": pt,
+            "layers": { "type": "array", "items": { "type": "string" } },
+            "title": { "type": "string", "default": "QUADRO DE AREAS" },
+            "locale": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-TABELA" },
+            "text_layer": { "type": "string", "default": "ARQ-TEXTO" },
+            "width": { "type": "number", "default": 5.20 },
+            "row_height": { "type": "number", "default": 0.55 },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "position"]
+    }));
+    variants.push(json!({
+        "description": "Insert an embedded vector CAD furniture block or sanitary fixture in plan (backed by open-license CAD DXF blocks; defaults to ARQ-MOBILIARIO or ARQ-LOUCAS)",
+        "properties": {
+            "op": { "const": "add_furniture" },
+            "item": { "type": "string", "description": "Supported items: sofa_3, sofa_2, sofa_l, armchair, coffee_table, tv_rack, dining_table_4, dining_table_6, bed_double, bed_single, nightstand, wardrobe, desk, kitchen_counter, stove_4, fridge, washer, toilet, sink_vanity, shower, bathtub, outdoor_set, lounger (plus PT-BR aliases)" },
+            "position": pt,
+            "angle_deg": { "type": "number", "default": 0.0 },
+            "width": { "type": "number" },
+            "depth": { "type": "number" },
+            "flip_x": { "type": "boolean", "default": false },
+            "label": { "type": "string" },
+            "layer": { "type": "string" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "item", "position"]
+    }));
+    variants.push(json!({
+        "description": "Insert a reinforced concrete structural column/pillar with dark graphite solid hatch",
+        "properties": {
+            "op": { "const": "add_column" },
+            "center": pt,
+            "width": { "type": "number", "default": 0.20 },
+            "depth": { "type": "number", "default": 0.20 },
+            "angle_deg": { "type": "number", "default": 0.0 },
+            "shape": { "type": "string", "enum": ["rect", "circle"], "default": "rect" },
+            "layer": { "type": "string", "default": "ARQ-PILAR" },
+            "hatch_layer": { "type": "string", "default": "ARQ-ESTRUTURA-HACH" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "center"]
+    }));
+    variants.push(json!({
+        "description": "Draw an architectural section cut line ONLY when the corresponding section view (e.g. Corte A-A) actually exists in the drawing/sheet or was explicitly requested — never place phantom section cut lines",
+        "properties": {
+            "op": { "const": "add_section_line" },
+            "start": pt,
+            "end": pt,
+            "label": { "type": "string", "default": "A" },
+            "arrow_side": { "type": "integer", "default": 1 },
+            "marker_scale": { "type": "number", "default": 1.0 },
+            "layer": { "type": "string", "default": "ARQ-CORTE" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "start", "end"]
+    }));
+    variants.push(json!({
+        "description": "Draw a dashed architectural overhead projection polygon/polyline with optional centered tag",
+        "properties": {
+            "op": { "const": "add_projection" },
+            "points": { "type": "array", "items": pt, "minItems": 2 },
+            "closed": { "type": "boolean", "default": true },
+            "label": { "type": "string" },
+            "label_position": pt,
+            "text_height": { "type": "number", "default": 0.11 },
+            "layer": { "type": "string", "default": "ARQ-PROJECAO" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "points"]
+    }));
+    variants.push(json!({
+        "description": "Draw an architectural staircase in plan with treads, zigzag break line, walking line, and direction label",
+        "properties": {
+            "op": { "const": "add_stair" },
+            "start": pt,
+            "width": { "type": "number", "default": 1.10 },
+            "tread_depth": { "type": "number", "default": 0.28 },
+            "num_steps": { "type": "integer", "default": 12 },
+            "angle_deg": { "type": "number", "default": 0.0 },
+            "break_step": { "type": "integer" },
+            "up_label": { "type": "string" },
+            "layer": { "type": "string", "default": "ARQ-ESCADA" },
+            "space": { "type": "string" }
+        },
+        "required": ["op", "start"]
     }));
     json!({
         "type": "object",
@@ -526,7 +806,7 @@ pub fn list_tools() -> Vec<McpToolSpec> {
         },
         McpToolSpec {
             name: "cad_generate",
-            description: "Create a new .dwg or .dxf drawing from deterministic CAD operations with explicit units (default mm) and version (default R2018). Always draw on semantic layers (e.g. PISO, VEGETACAO, PAREDES), use real TEXT/MTEXT (never lines), and use add_area_label for area callouts. Never overwrites existing files unless overwrite=true.",
+            description: "Create a new .dwg or .dxf drawing from deterministic CAD operations with explicit units (default mm) and version (default R2018). When starting a new architectural/engineering project with unspecified preferences, ask the user first via structured questions (purpose: personal/study vs professional, project/client/author names, Quadro de Areas inclusion, sheet format/scale, doors/windows/levels/trees). Always draw on semantic layers, use real TEXT/MTEXT, and use add_area_label for area callouts. Never overwrites existing files unless overwrite=true.",
             input_schema: json!({
                 "type": "object",
                 "required": ["output", "ops"],
@@ -596,6 +876,8 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "show_labels": { "type": "boolean", "default": true },
                     "include_hidden": { "type": "boolean", "default": false },
                     "monochrome": { "type": "boolean", "default": false },
+                    "style": { "type": "string", "enum": ["color", "monochrome", "architectural"], "description": "Visual style: 'architectural' (gray filled walls, terracotta dimensions, muted furniture/trees) or 'monochrome'" },
+                    "locale": { "type": "string", "description": "Regional decimal/typography locale: 'pt-BR', 'en-CA', 'fr-CA', 'en-US', 'en-GB', 'es'" },
                     "strict": { "type": "boolean", "default": false }
                 }
             }),
@@ -677,6 +959,8 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "layer_descriptions": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional human-readable descriptions per layer name shown in the PDF legend (e.g. {\"PISO\":\"Piso Cerâmico\"})" },
                     "include_hidden": { "type": "boolean", "default": false },
                     "monochrome": { "type": "boolean", "default": false },
+                    "style": { "type": "string", "enum": ["color", "monochrome", "architectural"], "description": "Plot style: 'architectural' (soft gray solid walls, terracotta dims, crisp hierarchy) or 'monochrome' (pure ABNT black/gray)" },
+                    "locale": { "type": "string", "description": "Regional decimal/typography locale: 'pt-BR', 'en-CA', 'fr-CA', 'en-US', 'en-GB', 'es'" },
                     "title": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false },
                     "strict": { "type": "boolean", "default": false },

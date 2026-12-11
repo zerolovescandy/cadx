@@ -12,10 +12,13 @@ use acadrust::types::{Color, Handle, LineWeight, Transparency, Vector2, Vector3}
 use acadrust::{CadDocument, EntityType};
 use serde::{Deserialize, Serialize};
 
+use crate::cad::arch::{self, OpeningInput, RevisionEntry, WallSegmentInput};
+use crate::cad::furniture;
 use crate::cad::geometry::{
     entity_bounds, format_handle, is_system_block, matches_filter, Bounds3D, EntityFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
+use crate::cad::locale::CadLocale;
 use crate::cad::parcel::{
     analyze_parcel, collect_exclusion_rings, ensure_ccw, measure_ring_with_exclusions,
     ring_perimeter,
@@ -316,6 +319,190 @@ fn default_dim_offset() -> f64 {
     250.0
 }
 
+fn default_wall_thickness() -> f64 {
+    0.15
+}
+
+fn default_wall_layer() -> String {
+    "ARQ-PAREDE".to_string()
+}
+
+fn default_wall_hatch_layer() -> String {
+    "ARQ-ALVENARIA-HACH".to_string()
+}
+
+fn default_esquadria_layer() -> String {
+    "ARQ-ESQUADRIA".to_string()
+}
+
+fn default_soleira_layer() -> String {
+    "ARQ-SOLEIRA".to_string()
+}
+
+fn default_ansi31() -> String {
+    "ANSI31".to_string()
+}
+
+fn default_wall_hatch_scale() -> f64 {
+    0.40
+}
+
+fn default_45() -> f64 {
+    45.0
+}
+
+fn default_90() -> f64 {
+    90.0
+}
+
+fn default_swing() -> i8 {
+    1
+}
+
+fn default_hinge() -> i8 {
+    -1
+}
+
+fn default_paisagismo_layer() -> String {
+    "ARQ-PAISAGISMO".to_string()
+}
+
+fn default_shrub_style() -> String {
+    "architectural".to_string()
+}
+
+fn default_level_radius() -> f64 {
+    0.14
+}
+
+fn default_scale_bar_len() -> f64 {
+    5.0
+}
+
+fn default_scale_bar_divs() -> usize {
+    5
+}
+
+fn default_scale_bar_h() -> f64 {
+    0.16
+}
+
+fn default_meter() -> String {
+    "m".to_string()
+}
+
+fn default_texto_layer() -> String {
+    "ARQ-TEXTO".to_string()
+}
+
+fn default_simbolo_layer() -> String {
+    "ARQ-SIMBOLO".to_string()
+}
+
+fn default_tabela_layer() -> String {
+    "ARQ-TABELA".to_string()
+}
+
+fn default_view_num() -> String {
+    "01".to_string()
+}
+
+fn default_view_height() -> f64 {
+    0.28
+}
+
+fn default_north_radius() -> f64 {
+    0.45
+}
+
+fn default_north_style() -> String {
+    "architectural".to_string()
+}
+
+fn default_entry_size() -> f64 {
+    0.50
+}
+
+fn default_area_table_title() -> String {
+    "QUADRO DE AREAS".to_string()
+}
+
+fn default_table_width() -> f64 {
+    5.20
+}
+
+fn default_row_height() -> f64 {
+    0.55
+}
+
+fn default_wall_style() -> String {
+    "ansi31".to_string()
+}
+
+fn default_door_type() -> String {
+    "hinged".to_string()
+}
+
+fn default_sheet_template() -> String {
+    "executive".to_string()
+}
+
+fn default_pilar_layer() -> String {
+    "ARQ-PILAR".to_string()
+}
+
+fn default_estrutura_hach_layer() -> String {
+    "ARQ-ESTRUTURA-HACH".to_string()
+}
+
+fn default_corte_layer() -> String {
+    "ARQ-CORTE".to_string()
+}
+
+fn default_projecao_layer() -> String {
+    "ARQ-PROJECAO".to_string()
+}
+
+fn default_escada_layer() -> String {
+    "ARQ-ESCADA".to_string()
+}
+
+fn default_one_i8() -> i8 {
+    1
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+fn default_col_dim() -> f64 {
+    0.20
+}
+
+fn default_col_shape() -> String {
+    "rect".to_string()
+}
+
+fn default_section_lbl() -> String {
+    "A".to_string()
+}
+
+fn default_proj_text_h() -> f64 {
+    0.11
+}
+
+fn default_stair_width() -> f64 {
+    1.10
+}
+
+fn default_tread_depth() -> f64 {
+    0.28
+}
+
+fn default_stair_steps() -> usize {
+    12
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum CadOp {
@@ -531,6 +718,8 @@ pub enum CadOp {
         background_mask: bool,
         #[serde(default)]
         text_frame: bool,
+        #[serde(default)]
+        locale: Option<String>,
     },
     AddHatch {
         #[serde(default)]
@@ -732,12 +921,324 @@ pub enum CadOp {
         sheet: Option<String>,
         #[serde(default)]
         date: Option<String>,
+        #[serde(default)]
+        client: Option<String>,
+        #[serde(default)]
+        address: Option<String>,
+        #[serde(default)]
+        registration: Option<String>,
+        #[serde(default)]
+        discipline: Option<String>,
+        #[serde(default)]
+        phase: Option<String>,
+        #[serde(default)]
+        revision: Option<String>,
+        #[serde(default)]
+        office: Option<String>,
+        #[serde(default)]
+        area_table_layers: Vec<String>,
+        #[serde(default)]
+        area_table_title: Option<String>,
+        #[serde(default = "default_sheet_template")]
+        sheet_template: String,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default)]
+        include_legend_box: bool,
+        #[serde(default)]
+        notes: Vec<String>,
+        #[serde(default)]
+        revisions: Vec<RevisionEntry>,
         #[serde(default = "default_true")]
         draw_frame: bool,
         #[serde(default = "default_true")]
         draw_title_block: bool,
         #[serde(default = "default_true")]
         create_viewport: bool,
+    },
+    /// Set active regional locale (pt-BR, en-CA, fr-CA, en-US, en-GB, es) for subsequent ops.
+    SetLocale {
+        locale: String,
+    },
+    /// Build a clean L/T unioned masonry wall network with real thickness, ANSI31/SOLID hatch, and integrated door/window openings.
+    AddWalls {
+        segments: Vec<WallSegmentInput>,
+        #[serde(default)]
+        openings: Vec<OpeningInput>,
+        #[serde(default = "default_wall_thickness")]
+        thickness: f64,
+        #[serde(default = "default_wall_layer")]
+        wall_layer: String,
+        #[serde(default = "default_wall_hatch_layer")]
+        hatch_layer: String,
+        #[serde(default = "default_esquadria_layer")]
+        esquadria_layer: String,
+        #[serde(default = "default_soleira_layer")]
+        soleira_layer: String,
+        #[serde(default = "default_wall_style")]
+        wall_style: String,
+        #[serde(default = "default_ansi31")]
+        hatch_pattern: String,
+        #[serde(default = "default_wall_hatch_scale")]
+        hatch_scale: f64,
+        #[serde(default = "default_45")]
+        hatch_angle_deg: f64,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw a detailed architectural door (jambs, hinged/sliding/double leaf, threshold, size label).
+    AddDoor {
+        center: PointInput,
+        width: f64,
+        #[serde(default = "default_wall_thickness")]
+        thickness: f64,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default = "default_swing")]
+        swing_side: i8,
+        #[serde(default = "default_hinge")]
+        hinge_side: i8,
+        #[serde(default = "default_true")]
+        draw_threshold: bool,
+        #[serde(default = "default_door_type")]
+        door_type: String,
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        opening_height: Option<f64>,
+        #[serde(default = "default_true")]
+        show_label: bool,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default = "default_esquadria_layer")]
+        layer: String,
+        #[serde(default = "default_soleira_layer")]
+        soleira_layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw a detailed architectural window (jambs, sill lines, glass/sash lines, size label).
+    AddWindow {
+        center: PointInput,
+        width: f64,
+        #[serde(default = "default_wall_thickness")]
+        thickness: f64,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default = "default_swing")]
+        swing_side: i8,
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        opening_height: Option<f64>,
+        #[serde(default)]
+        sill_height: Option<f64>,
+        #[serde(default = "default_true")]
+        show_label: bool,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default = "default_esquadria_layer")]
+        layer: String,
+        #[serde(default = "default_soleira_layer")]
+        soleira_layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an architectural landscape tree, bush, or palm symbol.
+    AddShrub {
+        center: PointInput,
+        radius: f64,
+        #[serde(default = "default_shrub_style")]
+        style: String,
+        #[serde(default = "default_paisagismo_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an NBR 6492 floor-level elevation symbol (+0.15, +/-0.00).
+    AddLevelMark {
+        position: PointInput,
+        elevation: String,
+        #[serde(default = "default_level_radius")]
+        radius: f64,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default = "default_simbolo_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an ABNT graphical scale bar.
+    AddScaleBar {
+        position: PointInput,
+        #[serde(default = "default_scale_bar_len")]
+        total_length: f64,
+        #[serde(default = "default_scale_bar_divs")]
+        divisions: usize,
+        #[serde(default = "default_scale_bar_h")]
+        bar_height: f64,
+        #[serde(default = "default_meter")]
+        unit_label: String,
+        #[serde(default = "default_simbolo_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw a standard NBR 6492 view title block (circle number or editorial bar, bold title, scale).
+    AddViewTitle {
+        position: PointInput,
+        title: String,
+        scale_label: String,
+        #[serde(default = "default_view_num")]
+        number: String,
+        #[serde(default)]
+        subtitle: Option<String>,
+        #[serde(default = "default_true")]
+        show_circle: bool,
+        #[serde(default = "default_texto_layer")]
+        layer: String,
+        #[serde(default = "default_view_height")]
+        height: f64,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw a minimalist or classical architectural North arrow symbol.
+    AddNorthArrow {
+        position: PointInput,
+        #[serde(default = "default_north_radius")]
+        radius: f64,
+        #[serde(default)]
+        rotation_deg: f64,
+        #[serde(default = "default_north_style")]
+        style: String,
+        #[serde(default = "default_simbolo_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an architectural main-entry arrow with optional label.
+    AddEntryArrow {
+        position: PointInput,
+        #[serde(default = "default_90")]
+        angle_deg: f64,
+        #[serde(default = "default_entry_size")]
+        size: f64,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default = "default_simbolo_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Generate an auto-measured Quadro de Areas / Area Schedule table from closed CAD room/area polylines.
+    AddAreaTable {
+        position: PointInput,
+        #[serde(default)]
+        layers: Vec<String>,
+        #[serde(default = "default_area_table_title")]
+        title: String,
+        #[serde(default)]
+        locale: Option<String>,
+        #[serde(default = "default_tabela_layer")]
+        layer: String,
+        #[serde(default = "default_texto_layer")]
+        text_layer: String,
+        #[serde(default = "default_table_width")]
+        width: f64,
+        #[serde(default = "default_row_height")]
+        row_height: f64,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Place a parametric architectural furniture block or sanitary fixture in plan.
+    AddFurniture {
+        item: String,
+        position: PointInput,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default)]
+        width: Option<f64>,
+        #[serde(default)]
+        depth: Option<f64>,
+        #[serde(default)]
+        flip_x: bool,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        layer: Option<String>,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Place a reinforced concrete structural column/pillar with dark graphite solid hatch.
+    AddColumn {
+        center: PointInput,
+        #[serde(default = "default_col_dim")]
+        width: f64,
+        #[serde(default = "default_col_dim")]
+        depth: f64,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default = "default_col_shape")]
+        shape: String,
+        #[serde(default = "default_pilar_layer")]
+        layer: String,
+        #[serde(default = "default_estrutura_hach_layer")]
+        hatch_layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an architectural section cut line (AA / BB) with directional arrows and callout circles.
+    AddSectionLine {
+        start: PointInput,
+        end: PointInput,
+        #[serde(default = "default_section_lbl")]
+        label: String,
+        #[serde(default = "default_one_i8")]
+        arrow_side: i8,
+        #[serde(default = "default_one_f64")]
+        marker_scale: f64,
+        #[serde(default = "default_corte_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw a dashed architectural overhead projection (eaves, pergola, beam, canopy) with optional centered tag.
+    AddProjection {
+        points: Vec<PointInput>,
+        #[serde(default = "default_true")]
+        closed: bool,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        label_position: Option<PointInput>,
+        #[serde(default = "default_proj_text_h")]
+        text_height: f64,
+        #[serde(default = "default_projecao_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
+    },
+    /// Draw an architectural staircase in plan with treads, zigzag break line, walking line, and direction label.
+    AddStair {
+        start: PointInput,
+        #[serde(default = "default_stair_width")]
+        width: f64,
+        #[serde(default = "default_tread_depth")]
+        tread_depth: f64,
+        #[serde(default = "default_stair_steps")]
+        num_steps: usize,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default)]
+        break_step: Option<usize>,
+        #[serde(default)]
+        up_label: Option<String>,
+        #[serde(default = "default_escada_layer")]
+        layer: String,
+        #[serde(default)]
+        space: Option<SpaceSelector>,
     },
 }
 
@@ -782,7 +1283,7 @@ fn is_zero(v: &usize) -> bool {
     *v == 0
 }
 
-fn ensure_layer_exists(
+pub(crate) fn ensure_layer_exists(
     doc: &mut CadDocument,
     name: &str,
     summary: &mut ApplyOpsSummary,
@@ -803,7 +1304,7 @@ fn ensure_layer_exists(
     Ok(())
 }
 
-fn ensure_linetype_exists(doc: &mut CadDocument, name: &str) -> Result<String, CadxError> {
+pub(crate) fn ensure_linetype_exists(doc: &mut CadDocument, name: &str) -> Result<String, CadxError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("BYLAYER") {
         return Ok("ByLayer".to_string());
@@ -849,15 +1350,15 @@ fn ensure_linetype_exists(doc: &mut CadDocument, name: &str) -> Result<String, C
     Ok(trimmed.to_string())
 }
 
-struct StyleRef<'a> {
-    layer: Option<&'a str>,
-    color: Option<&'a ColorInput>,
-    line_weight: Option<&'a LineWeightInput>,
-    line_type: Option<&'a str>,
-    transparency: Option<f64>,
+pub(crate) struct StyleRef<'a> {
+    pub layer: Option<&'a str>,
+    pub color: Option<&'a ColorInput>,
+    pub line_weight: Option<&'a LineWeightInput>,
+    pub line_type: Option<&'a str>,
+    pub transparency: Option<f64>,
 }
 
-fn build_common(
+pub(crate) fn build_common(
     doc: &mut CadDocument,
     style: StyleRef<'_>,
     summary: &mut ApplyOpsSummary,
@@ -882,7 +1383,7 @@ fn build_common(
     Ok(common)
 }
 
-fn add_entity_in_space(
+pub(crate) fn add_entity_in_space(
     doc: &mut CadDocument,
     ent: EntityType,
     space: Option<&SpaceSelector>,
@@ -1474,7 +1975,12 @@ fn op_space(op: &CadOp) -> Option<&SpaceSelector> {
         | CadOp::AddSpline { space, .. }
         | CadOp::AddEllipse { space, .. }
         | CadOp::AddDimension { space, .. }
-        | CadOp::InsertBlock { space, .. } => space.as_ref(),
+        | CadOp::InsertBlock { space, .. }
+        | CadOp::AddFurniture { space, .. }
+        | CadOp::AddColumn { space, .. }
+        | CadOp::AddSectionLine { space, .. }
+        | CadOp::AddProjection { space, .. }
+        | CadOp::AddStair { space, .. } => space.as_ref(),
         _ => None,
     }
 }
@@ -1606,6 +2112,7 @@ pub fn apply_ops_with_options(
     let mut summary = ApplyOpsSummary::default();
     let mut added_lines: Vec<([f64; 2], f64)> = Vec::new();
     let mut added_text_pts: Vec<[f64; 2]> = Vec::new();
+    let mut active_locale = CadLocale::Neutral;
 
     for op in ops {
         match op {
@@ -1877,6 +2384,7 @@ pub fn apply_ops_with_options(
                 attachment,
                 background_mask,
                 text_frame,
+                locale,
             } => {
                 if !height.is_finite() || *height <= 0.0 {
                     return Err(CadxError::InvalidOperation(
@@ -1963,21 +2471,44 @@ pub fn apply_ops_with_options(
                     };
 
                 let dec = decimals.unwrap_or(2).min(6);
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
                 let area_unit_str = if out_unit_str_is_unitless(out_unit_sym) {
                     "u^2".to_string()
                 } else {
                     format!("{out_unit_sym}²")
                 };
+                let net_str = eff_locale.format_float(net_conv, dec);
                 let mut text_parts = Vec::new();
+                let has_prefix = prefix
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
                 if let Some(ref pfx) = prefix {
                     let t = pfx.trim().replace('\n', r"\P");
                     if !t.is_empty() {
-                        text_parts.push(t);
+                        text_parts.push(format!("{{\\b1;{t}}}"));
                     }
                 }
-                text_parts.push(format!("{net_conv:.dec$} {area_unit_str}"));
+                let area_line = format!("{}{net_str} {area_unit_str}", eff_locale.area_prefix());
+                if has_prefix {
+                    text_parts.push(format!("{{\\H0.82x;{area_line}}}"));
+                } else {
+                    text_parts.push(area_line);
+                }
                 if *include_perimeter {
-                    text_parts.push(format!("Perímetro: {perim_conv:.dec$} {out_unit_sym}"));
+                    let p_str = eff_locale.format_float(perim_conv, dec);
+                    let perim_line = format!(
+                        "{} {p_str} {out_unit_sym}",
+                        eff_locale.strings().perimeter_prefix
+                    );
+                    if has_prefix {
+                        text_parts.push(format!("{{\\H0.78x;{perim_line}}}"));
+                    } else {
+                        text_parts.push(perim_line);
+                    }
                 }
                 let formatted_text = text_parts.join(r"\P");
 
@@ -2443,6 +2974,9 @@ pub fn apply_ops_with_options(
                 doc.header.insertion_units = info.code;
                 doc.header.measurement = if info.system == "imperial" { 0 } else { 1 };
             }
+            CadOp::SetLocale { locale } => {
+                active_locale = CadLocale::parse(Some(locale));
+            }
             CadOp::ConfigureLayout {
                 layout_name,
                 paper,
@@ -2457,10 +2991,34 @@ pub fn apply_ops_with_options(
                 author,
                 sheet,
                 date,
+                client,
+                address,
+                registration,
+                discipline,
+                phase,
+                revision,
+                office,
+                area_table_layers,
+                area_table_title,
+                sheet_template,
+                locale,
+                include_legend_box,
+                notes,
+                revisions,
                 draw_frame,
                 draw_title_block,
                 create_viewport,
             } => {
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                let ls = eff_locale.strings();
+                let tmpl_key = sheet_template.trim().to_ascii_lowercase();
+                let has_right_stack = !area_table_layers.is_empty()
+                    || *include_legend_box
+                    || !notes.is_empty()
+                    || !revisions.is_empty();
                 let lname = layout_name
                     .as_deref()
                     .map(str::trim)
@@ -2482,22 +3040,88 @@ pub fn apply_ops_with_options(
                         .map_err(|e| CadxError::InvalidOperation(e.to_string()))?;
                 }
 
-                let paper_spec = PaperSize::parse(paper.as_deref().unwrap_or("A0"))?;
-                let (base_a, base_b) = paper_spec.base_dimensions_mm();
+                let mut model_bounds: Option<Bounds3D> = None;
+                for ent in doc.model_space_entities() {
+                    if let Some(b) = entity_bounds(doc, ent) {
+                        match &mut model_bounds {
+                            Some(acc) => acc.merge(&b),
+                            None => model_bounds = Some(b),
+                        }
+                    }
+                }
+                let unit_info = unit_from_code(doc.header.insertion_units);
+                let doc_unit_to_mm = unit_info.to_meters.map(|m| m * 1000.0).unwrap_or(1.0);
+
                 let landscape = !orientation
                     .as_deref()
                     .map(|s| s.trim().eq_ignore_ascii_case("portrait"))
                     .unwrap_or(false);
+                let left = margin_left_mm.unwrap_or(25.0).max(0.0);
+                let top = margin_top_mm.unwrap_or(10.0).max(0.0);
+                let right = margin_right_mm.unwrap_or(10.0).max(0.0);
+                let bottom = margin_bottom_mm.unwrap_or(10.0).max(0.0);
+
+                let explicit_scale = parse_scale_denom(scale.as_deref())?;
+                let paper_raw = paper.as_deref().unwrap_or("A0").trim();
+                let paper_spec = if paper_raw.eq_ignore_ascii_case("auto") {
+                    let denom = explicit_scale.unwrap_or(50.0);
+                    let (mw_mm, mh_mm) = model_bounds
+                        .as_ref()
+                        .map(|mb| {
+                            (
+                                ((mb.max[0] - mb.min[0]).abs().max(1e-3)) * doc_unit_to_mm / denom,
+                                ((mb.max[1] - mb.min[1]).abs().max(1e-3)) * doc_unit_to_mm / denom,
+                            )
+                        })
+                        .unwrap_or((300.0, 200.0));
+                    [PaperSize::A3, PaperSize::A2, PaperSize::A1, PaperSize::A0]
+                        .into_iter()
+                        .find(|p| {
+                            let (ba, bb) = p.base_dimensions_mm();
+                            let (cw, ch) = if landscape {
+                                (ba.max(bb), ba.min(bb))
+                            } else {
+                                (ba.min(bb), ba.max(bb))
+                            };
+                            let right_reserve = if has_right_stack {
+                                if matches!(p, PaperSize::A3 | PaperSize::A2) {
+                                    175.0
+                                } else {
+                                    185.0
+                                }
+                            } else {
+                                0.0
+                            };
+                            let ch_carimbo = match tmpl_key.as_str() {
+                                "minimal" => 30.0,
+                                "compact" => 48.0,
+                                _ => {
+                                    if matches!(p, PaperSize::A3 | PaperSize::A2) {
+                                        68.0
+                                    } else {
+                                        78.0
+                                    }
+                                }
+                            };
+                            let aw = cw - left - right - right_reserve - 10.0;
+                            let ah = if has_right_stack {
+                                ch - top - bottom - 10.0
+                            } else {
+                                ch - top - bottom - ch_carimbo - 10.0
+                            };
+                            aw >= mw_mm * 1.15 && ah >= mh_mm * 1.15
+                        })
+                        .unwrap_or(PaperSize::A0)
+                } else {
+                    PaperSize::parse(paper_raw)?
+                };
+                let (base_a, base_b) = paper_spec.base_dimensions_mm();
                 let (w_mm, h_mm) = if landscape {
                     (base_a.max(base_b), base_a.min(base_b))
                 } else {
                     (base_a.min(base_b), base_a.max(base_b))
                 };
 
-                let left = margin_left_mm.unwrap_or(25.0).max(0.0);
-                let top = margin_top_mm.unwrap_or(10.0).max(0.0);
-                let right = margin_right_mm.unwrap_or(10.0).max(0.0);
-                let bottom = margin_bottom_mm.unwrap_or(10.0).max(0.0);
                 if left + right >= w_mm - 20.0 || top + bottom >= h_mm - 20.0 {
                     return Err(CadxError::InvalidOperation(format!(
                         "layout margins ({top}/{right}/{bottom}/{left} mm) exceed sheet size ({w_mm}x{h_mm} mm)"
@@ -2530,6 +3154,8 @@ pub fn apply_ops_with_options(
                 for layer_n in [
                     "PRANCHA-MARGEM",
                     "PRANCHA-CARIMBO",
+                    "PRANCHA-CARIMBO-LBL",
+                    "PRANCHA-TITULO",
                     "PRANCHA-TEXTO",
                     "PRANCHA-VIEWPORT",
                 ] {
@@ -2570,7 +3196,7 @@ pub fn apply_ops_with_options(
                         StyleRef {
                             layer: Some("PRANCHA-MARGEM"),
                             color: Some(&ColorInput::Index(8)),
-                            line_weight: Some(&LineWeightInput::Mm(0.18)),
+                            line_weight: Some(&LineWeightInput::Mm(0.13)),
                             line_type: None,
                             transparency: None,
                         },
@@ -2597,7 +3223,7 @@ pub fn apply_ops_with_options(
                         StyleRef {
                             layer: Some("PRANCHA-MARGEM"),
                             color: Some(&ColorInput::Name("white".to_string())),
-                            line_weight: Some(&LineWeightInput::Mm(0.50)),
+                            line_weight: Some(&LineWeightInput::Mm(0.60)),
                             line_type: None,
                             transparency: None,
                         },
@@ -2617,38 +3243,74 @@ pub fn apply_ops_with_options(
                     )?;
                     summary.entities_added += 1;
                     summary.created_handles.push(format_handle(h_in));
-                }
 
-                let mut model_bounds: Option<Bounds3D> = None;
-                for ent in doc.model_space_entities() {
-                    if let Some(b) = entity_bounds(doc, ent) {
-                        match &mut model_bounds {
-                            Some(acc) => acc.merge(&b),
-                            None => model_bounds = Some(b),
+                    // Inward ABNT folding ticks strictly inside the drawing border (keeps exact margins).
+                    let mut fold_k = 1usize;
+                    loop {
+                        let fx = w_mm - right - 185.0 * (fold_k as f64);
+                        if fx <= left + 20.0 {
+                            break;
                         }
+                        for (fy0, fy1) in [
+                            (bottom, bottom + 4.0),
+                            (h_mm - top - 4.0, h_mm - top),
+                        ] {
+                            let mut tick = Line::new();
+                            tick.common = build_common(
+                                doc,
+                                StyleRef {
+                                    layer: Some("PRANCHA-MARGEM"),
+                                    color: Some(&ColorInput::Index(8)),
+                                    line_weight: Some(&LineWeightInput::Mm(0.18)),
+                                    line_type: None,
+                                    transparency: None,
+                                },
+                                &mut summary,
+                            )?;
+                            tick.start = Vector3::new(fx, fy0, 0.0);
+                            tick.end = Vector3::new(fx, fy1, 0.0);
+                            let ht = add_entity_in_space(
+                                doc,
+                                EntityType::Line(tick),
+                                Some(&layout_space),
+                            )?;
+                            summary.entities_added += 1;
+                            summary.created_handles.push(format_handle(ht));
+                        }
+                        fold_k += 1;
                     }
                 }
-                let unit_info = unit_from_code(doc.header.insertion_units);
-                let doc_unit_to_mm = unit_info.to_meters.map(|m| m * 1000.0).unwrap_or(1.0);
 
-                let carimbo_w = 185.0_f64.min((w_mm - left - right - 10.0).max(60.0));
-                let carimbo_h = 64.0_f64;
-                let vp_x0 = left + 5.0;
-                let vp_x1 = w_mm - right - 5.0;
-                let vp_y0 = if *draw_title_block {
+                let is_compact_sheet = matches!(paper_spec, PaperSize::A3 | PaperSize::A2);
+                let carimbo_w = if is_compact_sheet { 175.0_f64 } else { 185.0_f64 }
+                    .min((w_mm - left - right - 10.0).max(80.0));
+                let carimbo_h = match tmpl_key.as_str() {
+                    "minimal" => 30.0_f64,
+                    "compact" => 48.0_f64,
+                    _ => {
+                        if is_compact_sheet {
+                            68.0_f64
+                        } else {
+                            78.0_f64
+                        }
+                    }
+                };
+                let vp_x0_full = left + 5.0;
+                let vp_x1_full = w_mm - right - 5.0;
+                let vp_y0_full = if *draw_title_block {
                     bottom + carimbo_h + 5.0
                 } else {
                     bottom + 5.0
                 };
-                let vp_y1 = h_mm - top - 5.0;
-                let vp_w_mm = (vp_x1 - vp_x0).max(20.0);
-                let vp_h_mm = (vp_y1 - vp_y0).max(20.0);
+                let vp_y1_full = h_mm - top - 5.0;
+                let vp_w_full = (vp_x1_full - vp_x0_full).max(20.0);
+                let vp_h_full = (vp_y1_full - vp_y0_full).max(20.0);
 
-                let chosen_denom = parse_scale_denom(scale.as_deref())?.unwrap_or_else(|| {
+                let chosen_denom = explicit_scale.unwrap_or_else(|| {
                     if let Some(ref mb) = model_bounds {
                         let mw_mm = ((mb.max[0] - mb.min[0]).abs().max(1e-3)) * doc_unit_to_mm;
                         let mh_mm = ((mb.max[1] - mb.min[1]).abs().max(1e-3)) * doc_unit_to_mm;
-                        let needed = (mw_mm / vp_w_mm).max(mh_mm / vp_h_mm) * 1.08;
+                        let needed = (mw_mm / vp_w_full).max(mh_mm / vp_h_full) * 1.08;
                         [
                             1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 75.0, 100.0, 125.0, 200.0,
                             250.0, 500.0, 750.0, 1000.0, 2000.0, 5000.0,
@@ -2660,6 +3322,33 @@ pub fn apply_ops_with_options(
                         50.0
                     }
                 });
+                let (vp_x0, vp_x1, vp_y0, vp_y1) = if *draw_title_block {
+                    let lx0 = left + 6.0;
+                    let lx1 = w_mm - right - carimbo_w - 6.0;
+                    let ly0 = bottom + 6.0;
+                    let ly1 = h_mm - top - 6.0;
+                    let fits_left = match model_bounds {
+                        Some(ref mb) => {
+                            let mw_plot = ((mb.max[0] - mb.min[0]).abs().max(1e-3))
+                                * doc_unit_to_mm
+                                / chosen_denom;
+                            let mh_plot = ((mb.max[1] - mb.min[1]).abs().max(1e-3))
+                                * doc_unit_to_mm
+                                / chosen_denom;
+                            (lx1 - lx0) >= mw_plot * 1.06 && (ly1 - ly0) >= mh_plot * 1.06
+                        }
+                        None => !area_table_layers.is_empty() && (lx1 - lx0) >= 60.0,
+                    };
+                    if fits_left {
+                        (lx0, lx1, ly0, ly1)
+                    } else {
+                        (vp_x0_full, vp_x1_full, vp_y0_full, vp_y1_full)
+                    }
+                } else {
+                    (vp_x0_full, vp_x1_full, vp_y0_full, vp_y1_full)
+                };
+                let vp_w_mm = (vp_x1 - vp_x0).max(20.0);
+                let vp_h_mm = (vp_y1 - vp_y0).max(20.0);
                 let scale_label = format!("1:{}", chosen_denom.round() as i64);
 
                 if *draw_title_block {
@@ -2671,7 +3360,7 @@ pub fn apply_ops_with_options(
                         StyleRef {
                             layer: Some("PRANCHA-CARIMBO"),
                             color: Some(&ColorInput::Name("white".to_string())),
-                            line_weight: Some(&LineWeightInput::Mm(0.35)),
+                            line_weight: Some(&LineWeightInput::Mm(0.50)),
                             line_type: None,
                             transparency: None,
                         },
@@ -2692,82 +3381,563 @@ pub fn apply_ops_with_options(
                     summary.entities_added += 1;
                     summary.created_handles.push(format_handle(h_box));
 
-                    for dy in [16.0, 32.0, 48.0] {
-                        let mut ln = Line::new();
-                        ln.common = build_common(
+                    let add_carimbo_line =
+                        |doc: &mut CadDocument,
+                         p0: [f64; 2],
+                         p1: [f64; 2],
+                         lw_mm: f64,
+                         color_idx: Option<u8>,
+                         summary: &mut ApplyOpsSummary|
+                         -> Result<(), CadxError> {
+                            let mut ln = Line::new();
+                            let col = match color_idx {
+                                Some(idx) => ColorInput::Index(idx),
+                                None => ColorInput::Name("white".to_string()),
+                            };
+                            ln.common = build_common(
+                                doc,
+                                StyleRef {
+                                    layer: Some("PRANCHA-CARIMBO"),
+                                    color: Some(&col),
+                                    line_weight: Some(&LineWeightInput::Mm(lw_mm)),
+                                    line_type: None,
+                                    transparency: None,
+                                },
+                                summary,
+                            )?;
+                            ln.start = Vector3::new(p0[0], p0[1], 0.0);
+                            ln.end = Vector3::new(p1[0], p1[1], 0.0);
+                            let hl = add_entity_in_space(
+                                doc,
+                                EntityType::Line(ln),
+                                Some(&layout_space),
+                            )?;
+                            summary.entities_added += 1;
+                            summary.created_handles.push(format_handle(hl));
+                            Ok(())
+                        };
+
+                    let add_carimbo_text =
+                        |doc: &mut CadDocument,
+                         layer_name: &str,
+                         pos: [f64; 2],
+                         txt: String,
+                         height_mm: f64,
+                         max_w: f64,
+                         att: AttachmentPoint,
+                         summary: &mut ApplyOpsSummary|
+                         -> Result<(), CadxError> {
+                            let mut mt = MText::new();
+                            mt.common = build_common(
+                                doc,
+                                StyleRef {
+                                    layer: Some(layer_name),
+                                    color: None,
+                                    line_weight: None,
+                                    line_type: None,
+                                    transparency: None,
+                                },
+                                summary,
+                            )?;
+                            mt.insertion_point = Vector3::new(pos[0], pos[1], 0.0);
+                            mt.value = txt;
+                            mt.height = height_mm;
+                            mt.rectangle_width = if matches!(
+                                att,
+                                AttachmentPoint::TopCenter
+                                    | AttachmentPoint::MiddleCenter
+                                    | AttachmentPoint::BottomCenter
+                            ) {
+                                0.0
+                            } else {
+                                max_w
+                            };
+                            mt.attachment_point = att;
+                            let hm = add_entity_in_space(
+                                doc,
+                                EntityType::MText(Box::new(mt)),
+                                Some(&layout_space),
+                            )?;
+                            summary.entities_added += 1;
+                            summary.created_handles.push(format_handle(hm));
+                            Ok(())
+                        };
+
+                    let add_carimbo_cell =
+                        |doc: &mut CadDocument,
+                         x0: f64,
+                         y0: f64,
+                         cw: f64,
+                         ch: f64,
+                         caption: &str,
+                         value: &str,
+                         bold_val: bool,
+                         centered_val: bool,
+                         base_val_h: f64,
+                         summary: &mut ApplyOpsSummary|
+                         -> Result<(), CadxError> {
+                            let pad_x = 2.5_f64;
+                            let max_cap_w = (cw - 2.0 * pad_x).max(8.0);
+                            let cap_chars = caption.chars().count().max(1) as f64;
+                            let cap_h = 1.50_f64.min(max_cap_w / (cap_chars * 0.60)).max(1.15);
+                            add_carimbo_text(
+                                doc,
+                                "PRANCHA-CARIMBO-LBL",
+                                [x0 + pad_x, y0 + ch - 1.4],
+                                caption.to_string(),
+                                cap_h,
+                                max_cap_w,
+                                AttachmentPoint::TopLeft,
+                                summary,
+                            )?;
+
+                            let max_val_w = (cw - 2.0 * pad_x).max(10.0);
+                            let val_chars = value.chars().count().max(1) as f64;
+                            let val_h = base_val_h
+                                .min(max_val_w / (val_chars * 0.64))
+                                .min(ch * 0.42)
+                                .max(1.60);
+                            let val_layer = if bold_val {
+                                "PRANCHA-TITULO"
+                            } else {
+                                "PRANCHA-TEXTO"
+                            };
+                            let (vx, att) = if centered_val {
+                                (x0 + cw * 0.5, AttachmentPoint::MiddleCenter)
+                            } else {
+                                (x0 + pad_x, AttachmentPoint::MiddleLeft)
+                            };
+                            let vy = y0 + (ch - 2.8) * 0.44;
+                            add_carimbo_text(
+                                doc,
+                                val_layer,
+                                [vx, vy],
+                                value.to_string(),
+                                val_h,
+                                max_val_w,
+                                att,
+                                summary,
+                            )?;
+                            Ok(())
+                        };
+
+                    let proj_str = project.as_deref().unwrap_or(ls.default_project);
+                    let title_str = title.as_deref().unwrap_or(ls.default_title);
+                    let auth_str = author.as_deref().unwrap_or(ls.default_author);
+                    let sheet_str = sheet.as_deref().unwrap_or("01/01");
+                    let fallback_date = match eff_locale {
+                        CadLocale::EnCa | CadLocale::EnUs | CadLocale::EnGb | CadLocale::FrCa => "2026",
+                        _ => "ABNT NBR",
+                    };
+                    let date_str = date.as_deref().unwrap_or(fallback_date);
+                    let client_str = client.as_deref().unwrap_or(ls.default_client);
+                    let addr_str = address.as_deref().unwrap_or(ls.default_address);
+                    let disc_str = discipline.as_deref().unwrap_or("ARQ");
+                    let phase_str = phase.as_deref().unwrap_or(ls.default_phase);
+                    let rev_str = revision.as_deref().unwrap_or("R00");
+                    let default_reg = format!(
+                        "{} {} ({})",
+                        ls.unit_prefix,
+                        unit_info.name.to_ascii_uppercase(),
+                        unit_info.symbol
+                    );
+                    let reg_str = registration.as_deref().unwrap_or(&default_reg);
+                    let sheet_cap = format!("{} ({})", ls.sheet, paper_spec.label());
+
+                    if tmpl_key == "minimal" {
+                        // 2-row streamlined title block (30mm)
+                        let r_top = carimbo_h * 0.56;
+                        let y_mid = cy0 + carimbo_h - r_top;
+                        add_carimbo_line(doc, [cx0, y_mid], [cx0 + carimbo_w, y_mid], 0.25, Some(8), &mut summary)?;
+                        let vx_top = cx0 + carimbo_w * 0.55;
+                        let vx_bot1 = cx0 + carimbo_w * 0.28;
+                        let vx_bot2 = cx0 + carimbo_w * 0.56;
+                        let vx_bot3 = cx0 + carimbo_w * 0.76;
+                        add_carimbo_line(doc, [vx_top, y_mid], [vx_top, cy0 + carimbo_h], 0.18, Some(8), &mut summary)?;
+                        for vx in [vx_bot1, vx_bot2, vx_bot3] {
+                            add_carimbo_line(doc, [vx, cy0], [vx, y_mid], 0.18, Some(8), &mut summary)?;
+                        }
+                        add_carimbo_cell(doc, cx0, y_mid, vx_top - cx0, r_top, ls.project, proj_str, true, false, 3.0, &mut summary)?;
+                        add_carimbo_cell(doc, vx_top, y_mid, cx0 + carimbo_w - vx_top, r_top, ls.drawing_title, title_str, true, false, 2.8, &mut summary)?;
+                        add_carimbo_cell(doc, cx0, cy0, vx_bot1 - cx0, y_mid - cy0, ls.scale, &scale_label, true, true, 2.6, &mut summary)?;
+                        add_carimbo_cell(doc, vx_bot1, cy0, vx_bot2 - vx_bot1, y_mid - cy0, ls.date, date_str, false, true, 2.2, &mut summary)?;
+                        add_carimbo_cell(doc, vx_bot2, cy0, vx_bot3 - vx_bot2, y_mid - cy0, ls.revision, rev_str, false, true, 2.2, &mut summary)?;
+                        add_carimbo_cell(doc, vx_bot3, cy0, cx0 + carimbo_w - vx_bot3, y_mid - cy0, &sheet_cap, sheet_str, true, true, 3.4, &mut summary)?;
+                    } else if tmpl_key == "compact" {
+                        // 3-row compact professional title block (48mm)
+                        let r1_c = carimbo_h * 0.35;
+                        let r2_c = carimbo_h * 0.33;
+                        let r3_c = carimbo_h - r1_c - r2_c;
+                        let y_1 = cy0 + carimbo_h - r1_c;
+                        let y_2 = y_1 - r2_c;
+                        add_carimbo_line(doc, [cx0, y_1], [cx0 + carimbo_w, y_1], 0.25, Some(8), &mut summary)?;
+                        add_carimbo_line(doc, [cx0, y_2], [cx0 + carimbo_w, y_2], 0.20, Some(8), &mut summary)?;
+                        let vx_disc = cx0 + carimbo_w * 0.22;
+                        let vx_t2 = cx0 + carimbo_w * 0.65;
+                        let vx_b1 = cx0 + carimbo_w * 0.38;
+                        let vx_b2 = cx0 + carimbo_w * 0.56;
+                        let vx_b3 = cx0 + carimbo_w * 0.72;
+                        let vx_sh = cx0 + carimbo_w * 0.84;
+                        add_carimbo_line(doc, [vx_disc, y_1], [vx_disc, cy0 + carimbo_h], 0.25, Some(8), &mut summary)?;
+                        add_carimbo_line(doc, [vx_t2, y_2], [vx_t2, y_1], 0.18, Some(8), &mut summary)?;
+                        for vx in [vx_b1, vx_b2, vx_b3, vx_sh] {
+                            add_carimbo_line(doc, [vx, cy0], [vx, y_2], 0.18, Some(8), &mut summary)?;
+                        }
+                        if let Some(off_str) = office.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            add_carimbo_cell(doc, cx0, y_1, vx_disc - cx0, r1_c, off_str, disc_str, true, true, 3.4, &mut summary)?;
+                        } else {
+                            add_carimbo_cell(doc, cx0, y_1, vx_disc - cx0, r1_c, ls.office_fallback, disc_str, true, true, 3.6, &mut summary)?;
+                        }
+                        add_carimbo_cell(doc, vx_disc, y_1, cx0 + carimbo_w - vx_disc, r1_c, ls.project, proj_str, true, false, 3.2, &mut summary)?;
+                        add_carimbo_cell(doc, cx0, y_2, vx_t2 - cx0, r2_c, ls.drawing_title, title_str, true, false, 2.9, &mut summary)?;
+                        add_carimbo_cell(doc, vx_t2, y_2, cx0 + carimbo_w - vx_t2, r2_c, ls.phase, phase_str, false, false, 2.2, &mut summary)?;
+                        add_carimbo_cell(doc, cx0, cy0, vx_b1 - cx0, r3_c, ls.author, auth_str, false, false, 2.2, &mut summary)?;
+                        add_carimbo_cell(doc, vx_b1, cy0, vx_b2 - vx_b1, r3_c, ls.scale, &scale_label, true, true, 2.8, &mut summary)?;
+                        add_carimbo_cell(doc, vx_b2, cy0, vx_b3 - vx_b2, r3_c, ls.date, date_str, false, true, 2.1, &mut summary)?;
+                        add_carimbo_cell(doc, vx_b3, cy0, vx_sh - vx_b3, r3_c, ls.revision, rev_str, false, true, 2.1, &mut summary)?;
+                        add_carimbo_cell(doc, vx_sh, cy0, cx0 + carimbo_w - vx_sh, r3_c, &sheet_cap, sheet_str, true, true, 3.6, &mut summary)?;
+                    } else {
+                        // Executive template (Baggio+Schiavon architectural hierarchy + prominent bottom-right Sheet block)
+                        let r1 = carimbo_h * 0.22;
+                        let r2 = carimbo_h * 0.19;
+                        let r3 = carimbo_h * 0.19;
+                        let r4 = carimbo_h * 0.19;
+                        let r5 = carimbo_h - (r1 + r2 + r3 + r4);
+
+                        let y_r1 = cy0 + carimbo_h - r1;
+                        let y_r2 = y_r1 - r2;
+                        let y_r3 = y_r2 - r3;
+                        let y_r4 = y_r3 - r4;
+
+                        // Right prominent sheet block covers Rows 4 + 5 from vx_sheet..cx0+carimbo_w
+                        let vx_sheet = cx0 + carimbo_w * 0.72;
+                        for (ry, x_end, lw_mm) in [
+                            (y_r1, cx0 + carimbo_w, 0.30),
+                            (y_r2, cx0 + carimbo_w, 0.18),
+                            (y_r3, cx0 + carimbo_w, 0.22),
+                            (y_r4, vx_sheet, 0.18),
+                        ] {
+                            add_carimbo_line(
+                                doc,
+                                [cx0, ry],
+                                [x_end, ry],
+                                lw_mm,
+                                Some(8),
+                                &mut summary,
+                            )?;
+                        }
+
+                        let vx_r1 = cx0 + carimbo_w * 0.24;
+                        let vx_r2 = cx0 + carimbo_w * 0.56;
+                        let vx_r3 = cx0 + carimbo_w * 0.68;
+                        let vx_r4 = cx0 + carimbo_w * 0.45;
+                        let vx_r5a = cx0 + carimbo_w * 0.24;
+                        let vx_r5b = cx0 + carimbo_w * 0.48;
+
+                        for (vx, y0_v, y1_v, lw_mm) in [
+                            (vx_r1, y_r1, cy0 + carimbo_h, 0.35),
+                            (vx_r2, y_r2, y_r1, 0.18),
+                            (vx_r3, y_r3, y_r2, 0.18),
+                            (vx_r4, y_r4, y_r3, 0.18),
+                            (vx_r5a, cy0, y_r4, 0.18),
+                            (vx_r5b, cy0, y_r4, 0.18),
+                            (vx_sheet, cy0, y_r3, 0.35),
+                        ] {
+                            add_carimbo_line(
+                                doc,
+                                [vx, y0_v],
+                                [vx, y1_v],
+                                lw_mm,
+                                Some(8),
+                                &mut summary,
+                            )?;
+                        }
+
+                        // Row 1 Left: Discipline / Office Badge
+                        if let Some(off_str) = office.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            add_carimbo_cell(
+                                doc,
+                                cx0,
+                                y_r1,
+                                vx_r1 - cx0,
+                                r1,
+                                off_str,
+                                disc_str,
+                                true,
+                                true,
+                                4.0,
+                                &mut summary,
+                            )?;
+                        } else {
+                            let badge_w = vx_r1 - cx0 - 4.0;
+                            let badge_h = 4.6_f64
+                                .min(badge_w / ((disc_str.chars().count().max(1) as f64) * 0.64))
+                                .max(2.0);
+                            add_carimbo_text(
+                                doc,
+                                "PRANCHA-TITULO",
+                                [cx0 + (vx_r1 - cx0) * 0.5, y_r1 + r1 * 0.5],
+                                disc_str.to_string(),
+                                badge_h,
+                                badge_w,
+                                AttachmentPoint::MiddleCenter,
+                                &mut summary,
+                            )?;
+                        }
+                        // Row 1 Right: Project
+                        add_carimbo_cell(
                             doc,
-                            StyleRef {
-                                layer: Some("PRANCHA-CARIMBO"),
-                                color: Some(&ColorInput::Index(8)),
-                                line_weight: Some(&LineWeightInput::Mm(0.20)),
-                                line_type: None,
-                                transparency: None,
-                            },
+                            vx_r1,
+                            y_r1,
+                            cx0 + carimbo_w - vx_r1,
+                            r1,
+                            ls.project,
+                            proj_str,
+                            true,
+                            false,
+                            3.6,
                             &mut summary,
                         )?;
-                        ln.start = Vector3::new(cx0, cy0 + dy, 0.0);
-                        ln.end = Vector3::new(cx0 + carimbo_w, cy0 + dy, 0.0);
-                        let hl = add_entity_in_space(
+                        // Row 2: Client & Address
+                        add_carimbo_cell(
                             doc,
-                            EntityType::Line(ln),
-                            Some(&layout_space),
+                            cx0,
+                            y_r2,
+                            vx_r2 - cx0,
+                            r2,
+                            ls.client,
+                            client_str,
+                            false,
+                            false,
+                            2.6,
+                            &mut summary,
                         )?;
-                        summary.entities_added += 1;
-                        summary.created_handles.push(format_handle(hl));
+                        add_carimbo_cell(
+                            doc,
+                            vx_r2,
+                            y_r2,
+                            cx0 + carimbo_w - vx_r2,
+                            r2,
+                            ls.address,
+                            addr_str,
+                            false,
+                            false,
+                            2.5,
+                            &mut summary,
+                        )?;
+                        // Row 3: Drawing Content & Phase
+                        add_carimbo_cell(
+                            doc,
+                            cx0,
+                            y_r3,
+                            vx_r3 - cx0,
+                            r3,
+                            ls.drawing_title,
+                            title_str,
+                            true,
+                            false,
+                            3.1,
+                            &mut summary,
+                        )?;
+                        add_carimbo_cell(
+                            doc,
+                            vx_r3,
+                            y_r3,
+                            cx0 + carimbo_w - vx_r3,
+                            r3,
+                            ls.phase,
+                            phase_str,
+                            false,
+                            false,
+                            2.3,
+                            &mut summary,
+                        )?;
+                        // Row 4 (left 72%): Technical Author & Registration / Units
+                        add_carimbo_cell(
+                            doc,
+                            cx0,
+                            y_r4,
+                            vx_r4 - cx0,
+                            r4,
+                            ls.author,
+                            auth_str,
+                            false,
+                            false,
+                            2.5,
+                            &mut summary,
+                        )?;
+                        add_carimbo_cell(
+                            doc,
+                            vx_r4,
+                            y_r4,
+                            vx_sheet - vx_r4,
+                            r4,
+                            ls.license_units,
+                            reg_str,
+                            false,
+                            false,
+                            2.2,
+                            &mut summary,
+                        )?;
+                        // Row 5 (left 72%): Scale / Date / Revision
+                        add_carimbo_cell(
+                            doc,
+                            cx0,
+                            cy0,
+                            vx_r5a - cx0,
+                            r5,
+                            ls.scale,
+                            &scale_label,
+                            true,
+                            true,
+                            3.1,
+                            &mut summary,
+                        )?;
+                        add_carimbo_cell(
+                            doc,
+                            vx_r5a,
+                            cy0,
+                            vx_r5b - vx_r5a,
+                            r5,
+                            ls.date,
+                            date_str,
+                            false,
+                            true,
+                            2.3,
+                            &mut summary,
+                        )?;
+                        add_carimbo_cell(
+                            doc,
+                            vx_r5b,
+                            cy0,
+                            vx_sheet - vx_r5b,
+                            r5,
+                            ls.revision,
+                            rev_str,
+                            false,
+                            true,
+                            2.3,
+                            &mut summary,
+                        )?;
+                        // Giant Sheet Box spanning Rows 4+5 (right 28%)
+                        add_carimbo_cell(
+                            doc,
+                            vx_sheet,
+                            cy0,
+                            cx0 + carimbo_w - vx_sheet,
+                            r4 + r5,
+                            &sheet_cap,
+                            sheet_str,
+                            true,
+                            true,
+                            6.4,
+                            &mut summary,
+                        )?;
+                    }
+                }
+
+                // Continuous vertical right technical column (Notes -> Graphic Legend -> Area Table -> Revisions)
+                if has_right_stack {
+                    let col_x = w_mm - right - carimbo_w;
+                    let col_gap = 4.0;
+                    let mut cursor_y = h_mm - top;
+
+                    // Subtle vertical technical column separator
+                    let mut sep_ln = Line::new();
+                    sep_ln.common = build_common(
+                        doc,
+                        StyleRef {
+                            layer: Some("PRANCHA-MARGEM"),
+                            color: Some(&ColorInput::Index(8)),
+                            line_weight: Some(&LineWeightInput::Mm(0.20)),
+                            line_type: None,
+                            transparency: None,
+                        },
+                        &mut summary,
+                    )?;
+                    let sep_y0 = if *draw_title_block {
+                        bottom + carimbo_h
+                    } else {
+                        bottom
+                    };
+                    sep_ln.start = Vector3::new(col_x - 3.0, sep_y0, 0.0);
+                    sep_ln.end = Vector3::new(col_x - 3.0, h_mm - top, 0.0);
+                    let hs = add_entity_in_space(doc, EntityType::Line(sep_ln), Some(&layout_space))?;
+                    summary.entities_added += 1;
+                    summary.created_handles.push(format_handle(hs));
+
+                    if !notes.is_empty() {
+                        let used = arch::emit_notes_box_entities(
+                            doc,
+                            [col_x, cursor_y],
+                            carimbo_w,
+                            notes,
+                            eff_locale,
+                            "PRANCHA-CARIMBO",
+                            "PRANCHA-TEXTO",
+                            Some(&layout_space),
+                            &mut summary,
+                        )?;
+                        if used > 0.0 {
+                            cursor_y -= used + col_gap;
+                        }
                     }
 
-                    let proj_str = project.as_deref().unwrap_or("PROJETO DE ENGENHARIA");
-                    let title_str = title.as_deref().unwrap_or("PLANTA TECNICA 1:1");
-                    let auth_str = author.as_deref().unwrap_or("RESP. TECNICO");
-                    let sheet_str = sheet.as_deref().unwrap_or("01/01");
-                    let date_str = date.as_deref().unwrap_or("ABNT NBR");
-                    let max_text_w = (carimbo_w - 8.0).max(20.0);
-
-                    let rows = [
-                        (cy0 + 56.0, 3.6_f64, format!("PROJETO: {proj_str}")),
-                        (cy0 + 40.0, 3.0_f64, format!("PRANCHA: {title_str}")),
-                        (
-                            cy0 + 24.0,
-                            2.6_f64,
-                            format!(
-                                "ESCALA: {scale_label}  |  FOLHA: {} ({})  |  {sheet_str}",
-                                paper_spec.label(),
-                                unit_info.symbol
-                            ),
-                        ),
-                        (
-                            cy0 + 8.0,
-                            2.4_f64,
-                            format!("RESP.: {auth_str}  |  {date_str}"),
-                        ),
-                    ];
-                    for (ry, base_h, rtxt) in rows {
-                        let chars = rtxt.chars().count().max(1) as f64;
-                        let h_fit = base_h.min(max_text_w / (chars * 0.62)).max(1.8);
-                        let mut mt = MText::new();
-                        mt.common = build_common(
+                    if *include_legend_box {
+                        let used = arch::emit_graphic_legend_box_entities(
                             doc,
-                            StyleRef {
-                                layer: Some("PRANCHA-TEXTO"),
-                                color: Some(&ColorInput::Name("white".to_string())),
-                                line_weight: None,
-                                line_type: None,
-                                transparency: None,
-                            },
+                            [col_x, cursor_y],
+                            carimbo_w,
+                            eff_locale,
+                            "PRANCHA-CARIMBO",
+                            "PRANCHA-TEXTO",
+                            Some(&layout_space),
                             &mut summary,
                         )?;
-                        mt.insertion_point = Vector3::new(cx0 + 4.0, ry, 0.0);
-                        mt.value = rtxt;
-                        mt.height = h_fit;
-                        mt.rectangle_width = max_text_w;
-                        mt.attachment_point = AttachmentPoint::MiddleLeft;
-                        let hm = add_entity_in_space(
+                        if used > 0.0 {
+                            cursor_y -= used + col_gap;
+                        }
+                    }
+
+                    if !area_table_layers.is_empty() {
+                        let tbl_title = area_table_title
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(ls.area_schedule_title);
+                        let tbl_row_h = if is_compact_sheet { 7.5 } else { 8.5 };
+                        let _ = arch::emit_area_table_entities(
                             doc,
-                            EntityType::MText(Box::new(mt)),
+                            [col_x, cursor_y],
+                            area_table_layers,
+                            tbl_title,
+                            eff_locale,
+                            "PRANCHA-CARIMBO",
+                            "PRANCHA-TEXTO",
+                            carimbo_w,
+                            tbl_row_h,
                             Some(&layout_space),
+                            &mut summary,
                         )?;
-                        summary.entities_added += 1;
-                        summary.created_handles.push(format_handle(hm));
+                    }
+
+                    if !revisions.is_empty() {
+                        let carimbo_top = if *draw_title_block {
+                            bottom + carimbo_h + col_gap
+                        } else {
+                            bottom
+                        };
+                        let _ = arch::emit_revisions_box_entities(
+                            doc,
+                            [col_x, carimbo_top],
+                            carimbo_w,
+                            revisions,
+                            eff_locale,
+                            "PRANCHA-CARIMBO",
+                            "PRANCHA-TEXTO",
+                            Some(&layout_space),
+                            &mut summary,
+                        )?;
                     }
                 }
 
@@ -2805,6 +3975,526 @@ pub fn apply_ops_with_options(
                     summary.entities_added += 1;
                     summary.created_handles.push(format_handle(hv));
                 }
+            }
+            CadOp::AddWalls {
+                segments,
+                openings,
+                thickness,
+                wall_layer,
+                hatch_layer,
+                esquadria_layer,
+                soleira_layer,
+                wall_style,
+                hatch_pattern,
+                hatch_scale,
+                hatch_angle_deg,
+                locale,
+                space,
+            } => {
+                if require_layers
+                    && [
+                        wall_layer.as_str(),
+                        hatch_layer.as_str(),
+                        esquadria_layer.as_str(),
+                        soleira_layer.as_str(),
+                    ]
+                    .iter()
+                    .any(|l| l.trim().is_empty() || l.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_walls layers cannot be '0'".to_string(),
+                    ));
+                }
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                arch::build_wall_network(
+                    doc,
+                    segments,
+                    openings,
+                    *thickness,
+                    wall_layer,
+                    hatch_layer,
+                    esquadria_layer,
+                    soleira_layer,
+                    wall_style,
+                    hatch_pattern,
+                    *hatch_scale,
+                    *hatch_angle_deg,
+                    eff_locale,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddDoor {
+                center,
+                width,
+                thickness,
+                angle_deg,
+                swing_side,
+                hinge_side,
+                draw_threshold,
+                door_type,
+                tag,
+                opening_height,
+                show_label,
+                locale,
+                layer,
+                soleira_layer,
+                space,
+            } => {
+                if require_layers
+                    && (layer.trim().is_empty()
+                        || layer.trim().eq_ignore_ascii_case("0")
+                        || soleira_layer.trim().is_empty()
+                        || soleira_layer.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_door layers cannot be '0'".to_string(),
+                    ));
+                }
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                let c = center.into_vec2()?;
+                arch::emit_door_entities(
+                    doc,
+                    [c.x, c.y],
+                    *width,
+                    *thickness,
+                    *angle_deg,
+                    *swing_side,
+                    *hinge_side,
+                    *draw_threshold,
+                    door_type,
+                    tag.as_deref(),
+                    *opening_height,
+                    *show_label,
+                    eff_locale,
+                    layer,
+                    soleira_layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddWindow {
+                center,
+                width,
+                thickness,
+                angle_deg,
+                swing_side,
+                tag,
+                opening_height,
+                sill_height,
+                show_label,
+                locale,
+                layer,
+                soleira_layer,
+                space,
+            } => {
+                if require_layers
+                    && (layer.trim().is_empty()
+                        || layer.trim().eq_ignore_ascii_case("0")
+                        || soleira_layer.trim().is_empty()
+                        || soleira_layer.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_window layers cannot be '0'".to_string(),
+                    ));
+                }
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                let c = center.into_vec2()?;
+                arch::emit_window_entities(
+                    doc,
+                    [c.x, c.y],
+                    *width,
+                    *thickness,
+                    *angle_deg,
+                    *swing_side,
+                    tag.as_deref(),
+                    *opening_height,
+                    *sill_height,
+                    *show_label,
+                    eff_locale,
+                    layer,
+                    soleira_layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddShrub {
+                center,
+                radius,
+                style,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_shrub layer cannot be '0'".to_string(),
+                    ));
+                }
+                let c = center.into_vec2()?;
+                arch::emit_shrub_entities(
+                    doc,
+                    [c.x, c.y],
+                    *radius,
+                    style,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddLevelMark {
+                position,
+                elevation,
+                radius,
+                locale,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_level_mark layer cannot be '0'".to_string(),
+                    ));
+                }
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                let p = position.into_vec2()?;
+                arch::emit_level_mark_entities(
+                    doc,
+                    [p.x, p.y],
+                    elevation,
+                    *radius,
+                    eff_locale,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddScaleBar {
+                position,
+                total_length,
+                divisions,
+                bar_height,
+                unit_label,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_scale_bar layer cannot be '0'".to_string(),
+                    ));
+                }
+                let p = position.into_vec2()?;
+                arch::emit_scale_bar_entities(
+                    doc,
+                    [p.x, p.y],
+                    *total_length,
+                    *divisions,
+                    *bar_height,
+                    unit_label,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddViewTitle {
+                position,
+                title,
+                scale_label,
+                number,
+                subtitle,
+                show_circle,
+                layer,
+                height,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_view_title layer cannot be '0'".to_string(),
+                    ));
+                }
+                let p = position.into_vec2()?;
+                arch::emit_view_title_entities(
+                    doc,
+                    [p.x, p.y],
+                    title,
+                    scale_label,
+                    number,
+                    subtitle.as_deref(),
+                    *show_circle,
+                    layer,
+                    *height,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddNorthArrow {
+                position,
+                radius,
+                rotation_deg,
+                style,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_north_arrow layer cannot be '0'".to_string(),
+                    ));
+                }
+                let p = position.into_vec2()?;
+                arch::emit_north_arrow_entities(
+                    doc,
+                    [p.x, p.y],
+                    *radius,
+                    *rotation_deg,
+                    style,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddEntryArrow {
+                position,
+                angle_deg,
+                size,
+                label,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_entry_arrow layer cannot be '0'".to_string(),
+                    ));
+                }
+                let p = position.into_vec2()?;
+                arch::emit_entry_arrow_entities(
+                    doc,
+                    [p.x, p.y],
+                    *angle_deg,
+                    *size,
+                    label.as_deref(),
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddAreaTable {
+                position,
+                layers,
+                title,
+                locale,
+                layer,
+                text_layer,
+                width,
+                row_height,
+                space,
+            } => {
+                if require_layers
+                    && (layer.trim().is_empty()
+                        || layer.trim().eq_ignore_ascii_case("0")
+                        || text_layer.trim().is_empty()
+                        || text_layer.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_area_table layers cannot be '0'".to_string(),
+                    ));
+                }
+                let eff_locale = locale
+                    .as_deref()
+                    .map(|s| CadLocale::parse(Some(s)))
+                    .unwrap_or(active_locale);
+                let p = position.into_vec2()?;
+                let _ = arch::emit_area_table_entities(
+                    doc,
+                    [p.x, p.y],
+                    layers,
+                    title,
+                    eff_locale,
+                    layer,
+                    text_layer,
+                    *width,
+                    *row_height,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddFurniture {
+                item,
+                position,
+                angle_deg,
+                width,
+                depth,
+                flip_x,
+                label,
+                layer,
+                space,
+            } => {
+                if require_layers
+                    && layer
+                        .as_deref()
+                        .is_some_and(|l| l.trim().is_empty() || l.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_furniture layer cannot be '0'".to_string(),
+                    ));
+                }
+                let p = position.into_vec2()?;
+                furniture::emit_furniture_entities(
+                    doc,
+                    item,
+                    [p.x, p.y],
+                    *angle_deg,
+                    *width,
+                    *depth,
+                    *flip_x,
+                    label.as_deref(),
+                    layer.as_deref(),
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddColumn {
+                center,
+                width,
+                depth,
+                angle_deg,
+                shape,
+                layer,
+                hatch_layer,
+                space,
+            } => {
+                if require_layers
+                    && (layer.trim().is_empty()
+                        || layer.trim().eq_ignore_ascii_case("0")
+                        || hatch_layer.trim().is_empty()
+                        || hatch_layer.trim().eq_ignore_ascii_case("0"))
+                {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_column layers cannot be '0'".to_string(),
+                    ));
+                }
+                let c = center.into_vec2()?;
+                arch::emit_column_entities(
+                    doc,
+                    [c.x, c.y],
+                    *width,
+                    *depth,
+                    *angle_deg,
+                    shape,
+                    layer,
+                    hatch_layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddSectionLine {
+                start,
+                end,
+                label,
+                arrow_side,
+                marker_scale,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_section_line layer cannot be '0'".to_string(),
+                    ));
+                }
+                let s = start.into_vec2()?;
+                let e = end.into_vec2()?;
+                arch::emit_section_line_entities(
+                    doc,
+                    [s.x, s.y],
+                    [e.x, e.y],
+                    label,
+                    *arrow_side,
+                    *marker_scale,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddProjection {
+                points,
+                closed,
+                label,
+                label_position,
+                text_height,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_projection layer cannot be '0'".to_string(),
+                    ));
+                }
+                let mut pts2 = Vec::with_capacity(points.len());
+                for pt in points {
+                    let v = pt.into_vec2()?;
+                    pts2.push([v.x, v.y]);
+                }
+                let lpos = match label_position {
+                    Some(lp) => {
+                        let v = lp.into_vec2()?;
+                        Some([v.x, v.y])
+                    }
+                    None => None,
+                };
+                arch::emit_projection_entities(
+                    doc,
+                    &pts2,
+                    *closed,
+                    label.as_deref(),
+                    lpos,
+                    *text_height,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
+            }
+            CadOp::AddStair {
+                start,
+                width,
+                tread_depth,
+                num_steps,
+                angle_deg,
+                break_step,
+                up_label,
+                layer,
+                space,
+            } => {
+                if require_layers && (layer.trim().is_empty() || layer.trim().eq_ignore_ascii_case("0")) {
+                    return Err(CadxError::InvalidOperation(
+                        "require_layers=true: add_stair layer cannot be '0'".to_string(),
+                    ));
+                }
+                let s = start.into_vec2()?;
+                let up = up_label
+                    .as_deref()
+                    .unwrap_or(active_locale.strings().up_label);
+                arch::emit_stair_entities(
+                    doc,
+                    [s.x, s.y],
+                    *width,
+                    *tread_depth,
+                    *num_steps,
+                    *angle_deg,
+                    *break_step,
+                    up,
+                    layer,
+                    space.as_ref(),
+                    &mut summary,
+                )?;
             }
         }
         summary.ops_applied += 1;

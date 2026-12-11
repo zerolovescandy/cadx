@@ -8,7 +8,7 @@ use crate::cad::cache::open_cached;
 use crate::cad::geometry::effective_entity_layer;
 use crate::cad::io::{collect_space_entities, OpenMode, SpaceSelector};
 use crate::cad::pdf_ref::{parse_mediaboxes, PdfPageBox};
-use crate::cad::plot::{plot_pdf, MarginsMm, Orientation, PaperSelection, PlotOptions};
+use crate::cad::plot::{plot_pdf, MarginsMm, Orientation, PaperSelection, PlotOptions, PlotStyle};
 use crate::commands::lint;
 use crate::error::CadxError;
 
@@ -145,6 +145,8 @@ pub fn run(req: &VerifyRequest) -> Result<VerifyResponse, CadxError> {
             layer_descriptions: BTreeMap::new(),
             include_hidden: false,
             monochrome: false,
+            style: PlotStyle::Color,
+            locale: None,
             title: None,
         },
     )?;
