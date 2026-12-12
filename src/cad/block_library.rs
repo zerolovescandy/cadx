@@ -306,22 +306,18 @@ pub struct EmbeddedEmitOptions<'a> {
 }
 
 /// Emit a uniformly scaled, oriented, and layer-assigned copy of an embedded DXF CAD block.
-pub fn emit_embedded_block(
-    doc: &mut CadDocument,
+fn compute_block_scale(
     id: EmbeddedBlockId,
-    opts: EmbeddedEmitOptions<'_>,
-    space: Option<&SpaceSelector>,
-    summary: &mut ApplyOpsSummary,
-) -> Result<[f64; 2], CadxError> {
-    let tpl = load_embedded_block(id)?;
-    let bw = tpl.width();
-    let bd = tpl.depth();
-    let [bcx, bcy] = tpl.center();
-
-    let scale = if let Some(s) = opts.uniform_scale_override {
+    bw: f64,
+    bd: f64,
+    target_width: Option<f64>,
+    target_depth: Option<f64>,
+    uniform_scale_override: Option<f64>,
+) -> Result<f64, CadxError> {
+    let scale = if let Some(s) = uniform_scale_override {
         s
     } else {
-        match (opts.target_width, opts.target_depth) {
+        match (target_width, target_depth) {
             (Some(tw), Some(td)) => (tw / bw).min(td / bd),
             (Some(tw), None) => tw / bw,
             (None, Some(td)) => td / bd,
@@ -334,6 +330,50 @@ pub fn emit_embedded_block(
             id.name()
         )));
     }
+    Ok(scale)
+}
+
+/// Return the exact post-scale `[width, depth]` footprint of an embedded CAD block.
+pub fn embedded_block_actual_size(
+    id: EmbeddedBlockId,
+    target_width: Option<f64>,
+    target_depth: Option<f64>,
+    uniform_scale_override: Option<f64>,
+) -> Result<[f64; 2], CadxError> {
+    let tpl = load_embedded_block(id)?;
+    let bw = tpl.width();
+    let bd = tpl.depth();
+    let scale = compute_block_scale(
+        id,
+        bw,
+        bd,
+        target_width,
+        target_depth,
+        uniform_scale_override,
+    )?;
+    Ok([bw * scale, bd * scale])
+}
+
+pub fn emit_embedded_block(
+    doc: &mut CadDocument,
+    id: EmbeddedBlockId,
+    opts: EmbeddedEmitOptions<'_>,
+    space: Option<&SpaceSelector>,
+    summary: &mut ApplyOpsSummary,
+) -> Result<[f64; 2], CadxError> {
+    let tpl = load_embedded_block(id)?;
+    let bw = tpl.width();
+    let bd = tpl.depth();
+    let [bcx, bcy] = tpl.center();
+
+    let scale = compute_block_scale(
+        id,
+        bw,
+        bd,
+        opts.target_width,
+        opts.target_depth,
+        opts.uniform_scale_override,
+    )?;
 
     let lw = LineWeightInput::Mm(opts.line_weight_mm).to_line_weight()?;
     let rot_rad = opts.angle_deg.to_radians();

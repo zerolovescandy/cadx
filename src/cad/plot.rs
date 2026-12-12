@@ -9,15 +9,18 @@ use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
 use serde::{Deserialize, Serialize};
 
+use crate::cad::ctb::{EndCapStyle, JoinStyle, PlotStyleTable};
 use crate::cad::geometry::{
     arc_sweep_radians, block_unit_scale, effective_entity_layer, effective_line_weight_mm,
-    effective_linetype, effective_opacity, entity_bounds, insert_instance_offsets,
-    is_entity_visible, matches_filter, sample_bulge_segment, sample_spline_points, Bounds3D,
-    EntityFilter, RegionFilter,
+    effective_linetype, effective_opacity, entity_bounds, extract_viewport_clip_polygon,
+    insert_instance_offsets, is_entity_plottable, is_layer_frozen_in_viewport, matches_filter,
+    sample_bulge_segment, sample_spline_points, viewport_frozen_layer_names, viewport_is_active,
+    viewport_model_to_paper_transform, wipeout_world_polygon_2d, Bounds3D, EntityFilter,
+    RegionFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
 use crate::cad::locale::CadLocale;
-use crate::cad::text::{parse_mtext_styled_lines, strip_mtext_formatting};
+use crate::cad::text::{expand_cad_control_codes, parse_mtext_styled_lines, strip_mtext_formatting};
 use crate::cad::units::unit_from_code;
 use crate::error::CadxError;
 use crate::output::round4;
@@ -401,6 +404,7 @@ pub struct PlotOptions {
     pub style: PlotStyle,
     pub locale: Option<CadLocale>,
     pub title: Option<String>,
+    pub plot_style_table: Option<PlotStyleTable>,
 }
 
 impl PlotOptions {
@@ -433,8 +437,23 @@ impl Default for PlotOptions {
             style: PlotStyle::Color,
             locale: None,
             title: None,
+            plot_style_table: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlotPageDigest {
+    pub layout: String,
+    pub paper: String,
+    pub paper_source: &'static str,
+    pub orientation: String,
+    pub page_size_mm: [f64; 2],
+    pub requested_margins_mm: MarginsMm,
+    pub actual_margins_mm: MarginsMm,
+    pub margin_ok: bool,
+    pub scale_mm_per_unit: f64,
+    pub entities_rendered: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -451,6 +470,8 @@ pub struct PlotResult {
     pub scale_mm_per_unit: f64,
     pub bounds: Option<Bounds3D>,
     pub legend: Vec<PlotLegendEntry>,
+    pub pages_count: usize,
+    pub pages: Vec<PlotPageDigest>,
 }
 
 #[derive(Clone, Copy)]
@@ -647,8 +668,120 @@ impl AlphaRegistry {
     }
 }
 
+struct BuiltPdfPage {
+    page_w_pt: f32,
+    page_h_pt: f32,
+    content: Content,
+    alpha_pcts: Vec<u8>,
+    digest: PlotPageDigest,
+    bounds: Option<Bounds3D>,
+    legend: Vec<PlotLegendEntry>,
+}
+
 /// Plot filtered entities of a `CadDocument` directly to a vector PDF byte buffer.
 pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, CadxError> {
+    let page = build_plot_page(doc, opts, opts.space.label())?;
+    let digest = page.digest.clone();
+    let bounds = page.bounds;
+    let legend = page.legend.clone();
+    let pdf_bytes = assemble_pdf_pages(vec![page]);
+    Ok(PlotResult {
+        pdf_bytes,
+        entities_rendered: digest.entities_rendered,
+        paper: digest.paper,
+        paper_source: digest.paper_source,
+        orientation: digest.orientation,
+        page_size_mm: digest.page_size_mm,
+        requested_margins_mm: digest.requested_margins_mm,
+        actual_margins_mm: digest.actual_margins_mm,
+        margin_ok: digest.margin_ok,
+        scale_mm_per_unit: digest.scale_mm_per_unit,
+        bounds,
+        legend,
+        pages_count: 1,
+        pages: Vec::new(),
+    })
+}
+
+/// Plot all non-empty Paper Space layouts (ordered by `tab_order`, falling back to Model Space)
+/// into a single multi-page vector PDF byte buffer.
+pub fn plot_pdf_all_layouts(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, CadxError> {
+    opts.filter.validate()?;
+    if let Some(ref r) = opts.region {
+        r.validate()?;
+    }
+
+    let mut sheet_layouts: Vec<(i16, String)> = Vec::new();
+    for obj in doc.objects.values() {
+        if let ObjectType::Layout(layout) = obj {
+            if !layout.name.eq_ignore_ascii_case("Model") {
+                sheet_layouts.push((layout.tab_order, layout.name.clone()));
+            }
+        }
+    }
+    sheet_layouts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut target_layouts: Vec<String> = Vec::new();
+    for (_, name) in sheet_layouts {
+        let sel = SpaceSelector::Layout(name.clone());
+        if let Ok(ents) = collect_space_entities(doc, &sel) {
+            let has_drawable = ents.iter().any(|ent| {
+                !matches!(ent, EntityType::Viewport(v) if v.id == 1)
+                    && (opts.include_hidden || is_entity_plottable(doc, ent, None))
+                    && matches_filter(doc, ent, &opts.filter)
+            });
+            if has_drawable {
+                target_layouts.push(name);
+            }
+        }
+    }
+
+    let built_pages = if target_layouts.is_empty() {
+        vec![build_plot_page(doc, opts, opts.space.label())?]
+    } else {
+        let mut pages = Vec::with_capacity(target_layouts.len());
+        for layout_name in target_layouts {
+            let mut page_opts = opts.clone();
+            page_opts.space = SpaceSelector::Layout(layout_name.clone());
+            pages.push(build_plot_page(doc, &page_opts, layout_name)?);
+        }
+        pages
+    };
+
+    let pages_count = built_pages.len();
+    let digests: Vec<PlotPageDigest> = built_pages.iter().map(|p| p.digest.clone()).collect();
+    let total_entities: usize = digests.iter().map(|d| d.entities_rendered).sum();
+    let all_margins_ok = digests.iter().all(|d| d.margin_ok);
+    let first = &built_pages[0];
+    let first_digest = first.digest.clone();
+    let first_bounds = first.bounds;
+    let first_legend = first.legend.clone();
+
+    let pdf_bytes = assemble_pdf_pages(built_pages);
+
+    Ok(PlotResult {
+        pdf_bytes,
+        entities_rendered: total_entities,
+        paper: first_digest.paper,
+        paper_source: first_digest.paper_source,
+        orientation: first_digest.orientation,
+        page_size_mm: first_digest.page_size_mm,
+        requested_margins_mm: first_digest.requested_margins_mm,
+        actual_margins_mm: first_digest.actual_margins_mm,
+        margin_ok: all_margins_ok,
+        scale_mm_per_unit: first_digest.scale_mm_per_unit,
+        bounds: first_bounds,
+        legend: first_legend,
+        pages_count,
+        pages: digests,
+    })
+}
+
+fn build_plot_page(
+    doc: &CadDocument,
+    opts: &PlotOptions,
+    layout_label: String,
+) -> Result<BuiltPdfPage, CadxError> {
     opts.filter.validate()?;
     if let Some(ref r) = opts.region {
         r.validate()?;
@@ -659,7 +792,7 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
     let mut view_bounds: Option<Bounds3D> = None;
 
     for ent in space_entities {
-        if !opts.include_hidden && !is_entity_visible(doc, ent, None) {
+        if !opts.include_hidden && !is_entity_plottable(doc, ent, None) {
             continue;
         }
         if !matches_filter(doc, ent, &opts.filter) {
@@ -744,7 +877,13 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         .map(|l| l.decimal_sep())
         .unwrap_or_else(|| CadLocale::detect_decimal_sep_from_doc(doc));
 
-    let legend_items = build_legend_entries(doc, &selected, &opts.layer_descriptions, eff_style);
+    let legend_items = build_legend_entries(
+        doc,
+        &selected,
+        &opts.layer_descriptions,
+        eff_style,
+        opts.plot_style_table.as_ref(),
+    );
     let legend_public: Vec<PlotLegendEntry> =
         legend_items.iter().map(|i| i.entry.clone()).collect();
 
@@ -772,18 +911,24 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
                 "empty drawing / zero matched entities",
             );
         }
-        let pdf_bytes = assemble_pdf(page_w_pt, page_h_pt, content, &alphas);
-        return Ok(PlotResult {
-            pdf_bytes,
-            entities_rendered: 0,
-            paper: resolved_paper.label(),
-            paper_source,
-            orientation: resolved_orientation.as_str().to_string(),
-            page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
-            requested_margins_mm: margins.rounded(),
-            actual_margins_mm: margins.rounded(),
-            margin_ok: true,
-            scale_mm_per_unit: 0.0,
+        let alpha_pcts: Vec<u8> = alphas.by_pct.keys().copied().collect();
+        return Ok(BuiltPdfPage {
+            page_w_pt,
+            page_h_pt,
+            content,
+            alpha_pcts,
+            digest: PlotPageDigest {
+                layout: layout_label,
+                paper: resolved_paper.label(),
+                paper_source,
+                orientation: resolved_orientation.as_str().to_string(),
+                page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
+                requested_margins_mm: margins.rounded(),
+                actual_margins_mm: margins.rounded(),
+                margin_ok: true,
+                scale_mm_per_unit: 0.0,
+                entities_rendered: 0,
+            },
             bounds: None,
             legend: legend_public,
         });
@@ -875,6 +1020,8 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
             opts.show_labels,
             opts.include_hidden,
             eff_style,
+            opts.plot_style_table.as_ref(),
+            None,
             decimal_sep,
             0,
             &mut visited,
@@ -927,19 +1074,25 @@ pub fn plot_pdf(doc: &CadDocument, opts: &PlotOptions) -> Result<PlotResult, Cad
         && actual_margins.bottom >= margins.bottom - tol
         && actual_margins.left >= margins.left - tol;
 
-    let pdf_bytes = assemble_pdf(page_w_pt, page_h_pt, content, &alphas);
+    let alpha_pcts: Vec<u8> = alphas.by_pct.keys().copied().collect();
 
-    Ok(PlotResult {
-        pdf_bytes,
-        entities_rendered: rendered,
-        paper: resolved_paper.label(),
-        paper_source,
-        orientation: resolved_orientation.as_str().to_string(),
-        page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
-        requested_margins_mm: margins.rounded(),
-        actual_margins_mm: actual_margins,
-        margin_ok,
-        scale_mm_per_unit: round4(vp.scale_mm_per_unit),
+    Ok(BuiltPdfPage {
+        page_w_pt,
+        page_h_pt,
+        content,
+        alpha_pcts,
+        digest: PlotPageDigest {
+            layout: layout_label,
+            paper: resolved_paper.label(),
+            paper_source,
+            orientation: resolved_orientation.as_str().to_string(),
+            page_size_mm: [round4(page_w_mm), round4(page_h_mm)],
+            requested_margins_mm: margins.rounded(),
+            actual_margins_mm: actual_margins,
+            margin_ok,
+            scale_mm_per_unit: round4(vp.scale_mm_per_unit),
+            entities_rendered: rendered,
+        },
         bounds: Some(bounds),
         legend: legend_public,
     })
@@ -980,6 +1133,7 @@ fn build_legend_entries(
     selected: &[&EntityType],
     descriptions: &BTreeMap<String, String>,
     eff_style: PlotStyle,
+    plot_style_table: Option<&PlotStyleTable>,
 ) -> Vec<LegendBuildItem> {
     struct Acc {
         rgb: [f32; 3],
@@ -990,10 +1144,22 @@ fn build_legend_entries(
     let mut by_layer: BTreeMap<String, Acc> = BTreeMap::new();
     for ent in selected {
         let layer_name = ent.common().layer.clone();
-        let rgb = match eff_style {
-            PlotStyle::Monochrome => [0.07, 0.08, 0.10],
-            PlotStyle::Architectural => resolve_architectural_rgb(doc, ent, None),
-            PlotStyle::Color => resolve_entity_rgb(doc, ent, None, None),
+        let rgb = if let Some(tbl) = plot_style_table {
+            let base = resolve_entity_rgb(doc, ent, None, None);
+            let base_u8 = [
+                (base[0] * 255.0).round() as u8,
+                (base[1] * 255.0).round() as u8,
+                (base[2] * 255.0).round() as u8,
+            ];
+            let lw = effective_line_weight_mm(doc, ent, None).max(0.09);
+            tbl.resolve_entity(doc, ent, None, base_u8, lw, [255, 255, 255])
+                .rgb_f32
+        } else {
+            match eff_style {
+                PlotStyle::Monochrome => [0.07, 0.08, 0.10],
+                PlotStyle::Architectural => resolve_architectural_rgb(doc, ent, None),
+                PlotStyle::Color => resolve_entity_rgb(doc, ent, None, None),
+            }
         };
         let lt = effective_linetype(doc, ent, None).to_string();
         let is_fill = matches!(ent, EntityType::Hatch(_) | EntityType::Solid(_));
@@ -1141,38 +1307,36 @@ fn draw_legend_panel(
     content.restore_state();
 }
 
-fn assemble_pdf(
-    page_w_pt: f32,
-    page_h_pt: f32,
-    content: Content,
-    alphas: &AlphaRegistry,
-) -> Vec<u8> {
+fn assemble_pdf_pages(pages: Vec<BuiltPdfPage>) -> Vec<u8> {
     let mut pdf = Pdf::new();
     let catalog_id = Ref::new(1);
     let pages_id = Ref::new(2);
-    let page_id = Ref::new(3);
-    let content_id = Ref::new(4);
-    let font_id = Ref::new(5);
-    let font_bold_id = Ref::new(6);
+    let font_id = Ref::new(3);
+    let font_bold_id = Ref::new(4);
 
-    pdf.catalog(catalog_id).pages(pages_id);
-    pdf.pages(pages_id).kids([page_id]).count(1);
-
-    {
-        let mut page = pdf.page(page_id);
-        page.media_box(Rect::new(0.0, 0.0, page_w_pt, page_h_pt));
-        page.parent(pages_id);
-        page.contents(content_id);
-        let mut resources = page.resources();
-        resources.fonts().pair(Name(b"F1"), font_id);
-        resources.fonts().pair(Name(b"F2"), font_bold_id);
-        if !alphas.by_pct.is_empty() {
-            let mut ext = resources.ext_g_states();
-            for (name, gs_ref) in alphas.by_pct.values() {
-                ext.pair(Name(name.as_bytes()), *gs_ref);
-            }
+    let mut next_id = 5i32;
+    let mut global_alphas: BTreeMap<u8, (String, Ref)> = BTreeMap::new();
+    for page in &pages {
+        for &pct in &page.alpha_pcts {
+            global_alphas.entry(pct).or_insert_with(|| {
+                let r = Ref::new(next_id);
+                next_id += 1;
+                (format!("GS{pct}"), r)
+            });
         }
     }
+
+    let mut page_refs: Vec<(Ref, Ref)> = Vec::with_capacity(pages.len());
+    for _ in &pages {
+        let page_id = Ref::new(next_id);
+        let content_id = Ref::new(next_id + 1);
+        next_id += 2;
+        page_refs.push((page_id, content_id));
+    }
+
+    let kids: Vec<Ref> = page_refs.iter().map(|&(pid, _)| pid).collect();
+    pdf.catalog(catalog_id).pages(pages_id);
+    pdf.pages(pages_id).kids(kids).count(pages.len() as i32);
 
     pdf.type1_font(font_id)
         .base_font(Name(b"Helvetica"))
@@ -1181,15 +1345,35 @@ fn assemble_pdf(
         .base_font(Name(b"Helvetica-Bold"))
         .encoding_predefined(Name(b"WinAnsiEncoding"));
 
-    for (&pct, (_, gs_ref)) in &alphas.by_pct {
+    for (&pct, (_, gs_ref)) in &global_alphas {
         let a = (pct as f32) / 100.0;
         pdf.ext_graphics(*gs_ref)
             .non_stroking_alpha(a)
             .stroking_alpha(a);
     }
 
-    let bytes = content.finish();
-    pdf.stream(content_id, &bytes);
+    for (built, &(page_id, content_id)) in pages.into_iter().zip(&page_refs) {
+        {
+            let mut page = pdf.page(page_id);
+            page.media_box(Rect::new(0.0, 0.0, built.page_w_pt, built.page_h_pt));
+            page.parent(pages_id);
+            page.contents(content_id);
+            let mut resources = page.resources();
+            resources.fonts().pair(Name(b"F1"), font_id);
+            resources.fonts().pair(Name(b"F2"), font_bold_id);
+            if !built.alpha_pcts.is_empty() {
+                let mut ext = resources.ext_g_states();
+                for pct in &built.alpha_pcts {
+                    if let Some((name, gs_ref)) = global_alphas.get(pct) {
+                        ext.pair(Name(name.as_bytes()), *gs_ref);
+                    }
+                }
+            }
+        }
+        let bytes = built.content.finish();
+        pdf.stream(content_id, &bytes);
+    }
+
     pdf.finish()
 }
 
@@ -1236,23 +1420,40 @@ fn plot_entity(
     show_labels: bool,
     include_hidden: bool,
     eff_style: PlotStyle,
+    plot_style_table: Option<&PlotStyleTable>,
+    vp_frozen: Option<&HashSet<String>>,
     decimal_sep: char,
     depth: usize,
     visited: &mut HashSet<String>,
     alphas: &mut AlphaRegistry,
     content: &mut Content,
 ) -> usize {
-    if !include_hidden && !is_entity_visible(doc, entity, parent_layer) {
+    if !include_hidden
+        && (!is_entity_plottable(doc, entity, parent_layer)
+            || is_layer_frozen_in_viewport(entity, parent_layer, vp_frozen))
+    {
         return 0;
     }
 
-    let rgb = match eff_style {
-        PlotStyle::Monochrome => resolve_monochrome_rgb(doc, entity, parent_layer),
-        PlotStyle::Architectural => resolve_architectural_rgb(doc, entity, parent_layer),
-        PlotStyle::Color => resolve_entity_rgb(doc, entity, parent_layer, parent_rgb),
+    let base_lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.09);
+    let (rgb, lw_mm, cap_style, join_style) = if let Some(tbl) = plot_style_table {
+        let base = resolve_entity_rgb(doc, entity, parent_layer, parent_rgb);
+        let base_u8 = [
+            (base[0] * 255.0).round() as u8,
+            (base[1] * 255.0).round() as u8,
+            (base[2] * 255.0).round() as u8,
+        ];
+        let pen = tbl.resolve_entity(doc, entity, parent_layer, base_u8, base_lw_mm, [255, 255, 255]);
+        (pen.rgb_f32, pen.width_mm, pen.end_cap, pen.join_style)
+    } else {
+        let rgb = match eff_style {
+            PlotStyle::Monochrome => resolve_monochrome_rgb(doc, entity, parent_layer),
+            PlotStyle::Architectural => resolve_architectural_rgb(doc, entity, parent_layer),
+            PlotStyle::Color => resolve_entity_rgb(doc, entity, parent_layer, parent_rgb),
+        };
+        (rgb, base_lw_mm, EndCapStyle::Round, JoinStyle::Round)
     };
-    let lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.09);
-    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.25, 3.0);
+    let lw_pt = ((lw_mm * MM_TO_PT) as f32).clamp(0.14, 3.6);
     let opacity = effective_opacity(doc, entity, parent_layer);
     let lt = effective_linetype(doc, entity, parent_layer);
     let dash_pt = linetype_dash_pt(lt);
@@ -1261,7 +1462,7 @@ fn plot_entity(
         EntityType::Line(line) => {
             let p1 = vp.map_pt(xform.apply(line.start.x, line.start.y));
             let p2 = vp.map_pt(xform.apply(line.end.x, line.end.y));
-            apply_stroke_style(content, alphas, rgb, lw_pt, opacity, dash_pt);
+            apply_stroke_style_pen(content, alphas, rgb, lw_pt, opacity, dash_pt, cap_style, join_style);
             content.move_to(p1[0], p1[1]);
             content.line_to(p2[0], p2[1]);
             content.stroke();
@@ -1480,9 +1681,10 @@ fn plot_entity(
             let rot = t.rotation;
             let eff_l = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
             let is_bold = eff_l.contains("TITULO") || eff_l.contains("DESTAQUE");
+            let text_val = expand_cad_control_codes(&t.value);
             draw_text_pdf(
                 content,
-                &t.value,
+                &text_val,
                 p,
                 font_pt,
                 rot,
@@ -1678,6 +1880,8 @@ fn plot_entity(
                         show_labels,
                         include_hidden,
                         eff_style,
+                        plot_style_table,
+                        vp_frozen,
                         decimal_sep,
                         depth + 1,
                         visited,
@@ -1710,55 +1914,132 @@ fn plot_entity(
             }
             count.max(1)
         }
-        EntityType::Viewport(v) => {
-            if v.id == 1
-                || v.width <= 0.0
-                || v.height <= 0.0
-                || v.view_height <= 0.0
-                || depth >= MAX_PLOT_BLOCK_DEPTH
-            {
+        EntityType::Wipeout(w) => {
+            let poly = wipeout_world_polygon_2d(w);
+            if poly.len() < 3 {
                 return 0;
             }
-            let p_bl = vp.map_pt(xform.apply(v.center.x - 0.5 * v.width, v.center.y - 0.5 * v.height));
-            let p_tr = vp.map_pt(xform.apply(v.center.x + 0.5 * v.width, v.center.y + 0.5 * v.height));
-            let rx = p_bl[0].min(p_tr[0]);
-            let ry = p_bl[1].min(p_tr[1]);
-            let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
-            let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
-
-            let vp_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
-            if !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS" {
-                apply_stroke_style(content, alphas, rgb, lw_pt.min(0.40), opacity, dash_pt);
-                content.rect(rx, ry, rw, rh);
-                content.stroke();
-                content.restore_state();
+            let pts: Vec<[f32; 2]> = poly
+                .iter()
+                .map(|p| vp.map_pt(xform.apply(p[0], p[1])))
+                .collect();
+            content.save_state();
+            content.set_fill_rgb(1.0, 1.0, 1.0);
+            content.move_to(pts[0][0], pts[0][1]);
+            for pt in &pts[1..] {
+                content.line_to(pt[0], pt[1]);
             }
+            content.close_path();
+            content.fill_nonzero();
+            content.restore_state();
+            1
+        }
+        EntityType::Viewport(v) => {
+            if !viewport_is_active(v) || depth >= MAX_PLOT_BLOCK_DEPTH {
+                return 0;
+            }
+            let clip_poly = extract_viewport_clip_polygon(doc, v);
+            let vp_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
+            let draw_border = !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS";
 
-            let s = v.height / v.view_height;
-            let mcx = v.view_target.x + v.view_center.x;
-            let mcy = v.view_target.y + v.view_center.y;
+            let [m_a, m_b, m_c, m_d, m_tx, m_ty] = viewport_model_to_paper_transform(v);
             let local = Mat2D {
-                a: s,
-                b: 0.0,
-                c: 0.0,
-                d: s,
-                tx: v.center.x - mcx * s,
-                ty: v.center.y - mcy * s,
+                a: m_a,
+                b: m_b,
+                c: m_c,
+                d: m_d,
+                tx: m_tx,
+                ty: m_ty,
             };
             let combined = xform.then(&local);
 
-            content.save_state();
-            content.rect(rx, ry, rw, rh);
-            content.clip_nonzero();
-            content.end_path();
+            let local_frozen = viewport_frozen_layer_names(doc, v);
+            let merged_frozen: HashSet<String> = match vp_frozen {
+                Some(outer) => outer.union(&local_frozen).cloned().collect(),
+                None => local_frozen,
+            };
+            let next_frozen = if merged_frozen.is_empty() {
+                None
+            } else {
+                Some(&merged_frozen)
+            };
 
             let prev_clip = vp.clip_mm;
-            vp.clip_mm = Some([
-                (rx as f64) / MM_TO_PT,
-                (ry as f64) / MM_TO_PT,
-                ((rx + rw) as f64) / MM_TO_PT,
-                ((ry + rh) as f64) / MM_TO_PT,
-            ]);
+            if let Some(ref poly) = clip_poly {
+                let pts: Vec<[f32; 2]> = poly
+                    .iter()
+                    .map(|p| vp.map_pt(xform.apply(p[0], p[1])))
+                    .collect();
+                if pts.len() >= 3 {
+                    if draw_border {
+                        draw_polyline_pdf(
+                            content,
+                            alphas,
+                            &pts,
+                            true,
+                            rgb,
+                            lw_pt.min(0.40),
+                            opacity,
+                            dash_pt,
+                        );
+                    }
+                    content.save_state();
+                    content.move_to(pts[0][0], pts[0][1]);
+                    for pt in &pts[1..] {
+                        content.line_to(pt[0], pt[1]);
+                    }
+                    content.close_path();
+                    content.clip_nonzero();
+                    content.end_path();
+
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for pt in &pts {
+                        min_x = min_x.min(pt[0]);
+                        min_y = min_y.min(pt[1]);
+                        max_x = max_x.max(pt[0]);
+                        max_y = max_y.max(pt[1]);
+                    }
+                    vp.clip_mm = Some([
+                        (min_x as f64) / MM_TO_PT,
+                        (min_y as f64) / MM_TO_PT,
+                        (max_x as f64) / MM_TO_PT,
+                        (max_y as f64) / MM_TO_PT,
+                    ]);
+                } else {
+                    content.save_state();
+                }
+            } else {
+                let p_bl =
+                    vp.map_pt(xform.apply(v.center.x - 0.5 * v.width, v.center.y - 0.5 * v.height));
+                let p_tr =
+                    vp.map_pt(xform.apply(v.center.x + 0.5 * v.width, v.center.y + 0.5 * v.height));
+                let rx = p_bl[0].min(p_tr[0]);
+                let ry = p_bl[1].min(p_tr[1]);
+                let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
+                let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
+
+                if draw_border {
+                    apply_stroke_style(content, alphas, rgb, lw_pt.min(0.40), opacity, dash_pt);
+                    content.rect(rx, ry, rw, rh);
+                    content.stroke();
+                    content.restore_state();
+                }
+
+                content.save_state();
+                content.rect(rx, ry, rw, rh);
+                content.clip_nonzero();
+                content.end_path();
+
+                vp.clip_mm = Some([
+                    (rx as f64) / MM_TO_PT,
+                    (ry as f64) / MM_TO_PT,
+                    ((rx + rw) as f64) / MM_TO_PT,
+                    ((ry + rh) as f64) / MM_TO_PT,
+                ]);
+            }
 
             let mut count = 0usize;
             for model_ent in doc.model_space_entities() {
@@ -1772,6 +2053,8 @@ fn plot_entity(
                     show_labels,
                     include_hidden,
                     eff_style,
+                    plot_style_table,
+                    next_frozen,
                     decimal_sep,
                     depth + 1,
                     visited,
@@ -1808,9 +2091,50 @@ fn apply_stroke_style(
     opacity: f64,
     dash: Option<&[f32]>,
 ) {
+    apply_stroke_style_pen(
+        content,
+        alphas,
+        rgb,
+        lw_pt,
+        opacity,
+        dash,
+        EndCapStyle::Round,
+        JoinStyle::Round,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_stroke_style_pen(
+    content: &mut Content,
+    alphas: &mut AlphaRegistry,
+    rgb: [f32; 3],
+    lw_pt: f32,
+    opacity: f64,
+    dash: Option<&[f32]>,
+    cap: EndCapStyle,
+    join: JoinStyle,
+) {
     content.save_state();
     content.set_stroke_rgb(rgb[0], rgb[1], rgb[2]);
     content.set_line_width(lw_pt);
+    match cap {
+        EndCapStyle::Butt => {
+            content.set_line_cap(LineCapStyle::ButtCap);
+        }
+        EndCapStyle::Square => {
+            content.set_line_cap(LineCapStyle::ProjectingSquareCap);
+        }
+        EndCapStyle::Round | EndCapStyle::Diamond | EndCapStyle::UseObject => {}
+    }
+    match join {
+        JoinStyle::Miter => {
+            content.set_line_join(LineJoinStyle::MiterJoin);
+        }
+        JoinStyle::Bevel => {
+            content.set_line_join(LineJoinStyle::BevelJoin);
+        }
+        JoinStyle::Round | JoinStyle::Diamond | JoinStyle::UseObject => {}
+    }
     if let Some(gs) = alphas.name_for(opacity) {
         content.set_parameters(Name(gs.as_bytes()));
     }
@@ -1976,12 +2300,7 @@ fn plot_hatch_pdf(
         return;
     }
 
-    let segs = crate::cad::arch::generate_hatch_pattern_segments(
-        &rings,
-        &hatch.pattern.name,
-        hatch.pattern_scale,
-        hatch.pattern_angle,
-    );
+    let segs = crate::cad::arch::generate_hatch_segments(hatch, &rings);
     if segs.is_empty() {
         return;
     }

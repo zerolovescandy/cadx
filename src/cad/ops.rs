@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::cad::arch::{self, OpeningInput, RevisionEntry, WallSegmentInput};
 use crate::cad::furniture;
 use crate::cad::geometry::{
-    entity_bounds, format_handle, is_system_block, matches_filter, Bounds3D, EntityFilter,
+    collect_furniture_footprints, entity_bounds, format_handle, is_non_plottable_layer_name,
+    is_system_block, matches_filter, Bounds3D, EntityFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
 use crate::cad::locale::CadLocale;
@@ -24,6 +25,7 @@ use crate::cad::parcel::{
     ring_perimeter,
 };
 use crate::cad::plot::PaperSize;
+use crate::cad::text::strip_mtext_formatting;
 use crate::cad::units::{convert_area, convert_length, parse_unit, unit_from_code};
 use crate::error::CadxError;
 use crate::output::round4;
@@ -522,6 +524,8 @@ pub enum CadOp {
         locked: bool,
         #[serde(default)]
         off: bool,
+        #[serde(default)]
+        plottable: Option<bool>,
     },
     EditLayer {
         name: String,
@@ -539,6 +543,8 @@ pub enum CadOp {
         locked: Option<bool>,
         #[serde(default)]
         off: Option<bool>,
+        #[serde(default)]
+        plottable: Option<bool>,
     },
     RenameLayer {
         from: String,
@@ -720,6 +726,8 @@ pub enum CadOp {
         text_frame: bool,
         #[serde(default)]
         locale: Option<String>,
+        #[serde(default = "default_true")]
+        avoid_furniture: bool,
     },
     AddHatch {
         #[serde(default)]
@@ -1158,6 +1166,12 @@ pub enum CadOp {
         position: PointInput,
         #[serde(default)]
         angle_deg: f64,
+        #[serde(default)]
+        facing: Option<String>,
+        #[serde(default)]
+        against_wall: Option<String>,
+        #[serde(default)]
+        anchor: Option<String>,
         #[serde(default)]
         width: Option<f64>,
         #[serde(default)]
@@ -2125,6 +2139,7 @@ pub fn apply_ops_with_options(
                 frozen,
                 locked,
                 off,
+                plottable,
             } => {
                 if name.trim().is_empty() {
                     return Err(CadxError::InvalidOperation(
@@ -2158,6 +2173,9 @@ pub fn apply_ops_with_options(
                     existing.flags.frozen = *frozen;
                     existing.flags.locked = *locked;
                     existing.flags.off = *off;
+                    if let Some(p) = plottable {
+                        existing.is_plottable = *p;
+                    }
                 } else {
                     let mut layer = Layer::new(name);
                     if let Some(c) = c_val {
@@ -2175,6 +2193,7 @@ pub fn apply_ops_with_options(
                     layer.flags.frozen = *frozen;
                     layer.flags.locked = *locked;
                     layer.flags.off = *off;
+                    layer.is_plottable = plottable.unwrap_or(!is_non_plottable_layer_name(name));
                     layer.handle = doc.allocate_handle();
                     doc.layers
                         .add(layer)
@@ -2191,6 +2210,7 @@ pub fn apply_ops_with_options(
                 frozen,
                 locked,
                 off,
+                plottable,
             } => {
                 let c_val = color.as_ref().map(|c| c.to_color()).transpose()?;
                 let lw_val = line_weight
@@ -2227,6 +2247,9 @@ pub fn apply_ops_with_options(
                 }
                 if let Some(o) = off {
                     layer.flags.off = *o;
+                }
+                if let Some(p) = plottable {
+                    layer.is_plottable = *p;
                 }
             }
             CadOp::RenameLayer { from, to } => {
@@ -2385,6 +2408,7 @@ pub fn apply_ops_with_options(
                 background_mask,
                 text_frame,
                 locale,
+                avoid_furniture,
             } => {
                 if !height.is_finite() || *height <= 0.0 {
                     return Err(CadxError::InvalidOperation(
@@ -2398,7 +2422,16 @@ pub fn apply_ops_with_options(
                 }
 
                 let target_space = space.clone().unwrap_or(SpaceSelector::Model);
-                let (source_handle, perimeter_raw, gross_raw, excluded_raw, net_raw, default_pt) =
+                let (
+                    source_handle,
+                    perimeter_raw,
+                    gross_raw,
+                    excluded_raw,
+                    net_raw,
+                    default_pt,
+                    room_ccw,
+                    base_exclude_rings,
+                ) =
                     if let Some(ref poly_pts) = points {
                         if poly_pts.len() < 3 {
                             return Err(CadxError::InvalidOperation(
@@ -2425,7 +2458,7 @@ pub fn apply_ops_with_options(
                         };
                         let (g, _shapes, n, ex, lbl_pt) =
                             measure_ring_with_exclusions(&ccw, &exclude_rings, perim);
-                        (None, perim, g, ex, n, lbl_pt)
+                        (None, perim, g, ex, n, lbl_pt, ccw, exclude_rings)
                     } else {
                         let analysis = analyze_parcel(
                             doc,
@@ -2442,6 +2475,8 @@ pub fn apply_ops_with_options(
                             analysis.excluded_area,
                             analysis.net_area,
                             analysis.label_point,
+                            analysis.ccw_outer,
+                            analysis.exclude_rings,
                         )
                     };
 
@@ -2524,7 +2559,78 @@ pub fn apply_ops_with_options(
 
                 let pos_vec = match position {
                     Some(p) => p.into_vec3()?,
-                    None => Vector3::new(default_pt[0], default_pt[1], 0.0),
+                    None => {
+                        let mut chosen = default_pt;
+                        if *avoid_furniture && room_ccw.len() >= 3 {
+                            let furn = collect_furniture_footprints(doc, &target_space);
+                            let (mut r_min_x, mut r_min_y, mut r_max_x, mut r_max_y) =
+                                (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                            for p in &room_ccw {
+                                r_min_x = r_min_x.min(p[0]);
+                                r_min_y = r_min_y.min(p[1]);
+                                r_max_x = r_max_x.max(p[0]);
+                                r_max_y = r_max_y.max(p[1]);
+                            }
+                            let relevant: Vec<Bounds3D> = furn
+                                .into_iter()
+                                .filter(|fb| {
+                                    fb.min[0] <= r_max_x
+                                        && fb.max[0] >= r_min_x
+                                        && fb.min[1] <= r_max_y
+                                        && fb.max[1] >= r_min_y
+                                })
+                                .collect();
+                            if !relevant.is_empty() {
+                                let lines_vec: Vec<String> = formatted_text
+                                    .split("\\P")
+                                    .map(|seg| strip_mtext_formatting(seg))
+                                    .collect();
+                                let max_chars = lines_vec
+                                    .iter()
+                                    .map(|s| s.chars().count())
+                                    .max()
+                                    .unwrap_or(6)
+                                    .max(4) as f64;
+                                let num_lines = lines_vec.len().max(1) as f64;
+                                let est_w = max_chars * (*height) * 0.60;
+                                let est_h = num_lines * (*height) * 1.30;
+
+                                let build_ex = |pad_x: f64, pad_y: f64| {
+                                    let mut ex = base_exclude_rings.clone();
+                                    for fb in &relevant {
+                                        let x0 = fb.min[0] - pad_x;
+                                        let y0 = fb.min[1] - pad_y;
+                                        let x1 = fb.max[0] + pad_x;
+                                        let y1 = fb.max[1] + pad_y;
+                                        ex.push(vec![
+                                            [x0, y0],
+                                            [x1, y0],
+                                            [x1, y1],
+                                            [x0, y1],
+                                        ]);
+                                    }
+                                    ex
+                                };
+
+                                // Tier 1: pad by half the estimated label size + small margin
+                                let ex1 = build_ex(est_w * 0.5 + 0.08, est_h * 0.5 + 0.08);
+                                let (_, _, net1, _, pt1) =
+                                    measure_ring_with_exclusions(&room_ccw, &ex1, perimeter_raw);
+                                if net1 > 0.01 {
+                                    chosen = pt1;
+                                } else {
+                                    // Tier 2: minimal padding fallback
+                                    let ex2 = build_ex(0.10, 0.10);
+                                    let (_, _, net2, _, pt2) =
+                                        measure_ring_with_exclusions(&room_ccw, &ex2, perimeter_raw);
+                                    if net2 > 0.01 {
+                                        chosen = pt2;
+                                    }
+                                }
+                            }
+                        }
+                        Vector3::new(chosen[0], chosen[1], 0.0)
+                    }
                 };
 
                 let mut mtxt = MText::new();
@@ -4331,6 +4437,9 @@ pub fn apply_ops_with_options(
                 item,
                 position,
                 angle_deg,
+                facing,
+                against_wall,
+                anchor,
                 width,
                 depth,
                 flip_x,
@@ -4353,6 +4462,9 @@ pub fn apply_ops_with_options(
                     item,
                     [p.x, p.y],
                     *angle_deg,
+                    facing.as_deref(),
+                    against_wall.as_deref(),
+                    anchor.as_deref(),
                     *width,
                     *depth,
                     *flip_x,

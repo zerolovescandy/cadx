@@ -1,3 +1,68 @@
+/// Expand classic AutoCAD `%%` inline control codes into Unicode symbols.
+///
+/// Handles `%%c`/`%%C` (`Ø`), `%%d`/`%%D` (`°`), `%%p`/`%%P` (`±`), `%%%` (`%`),
+/// `%%u`/`%%U`/`%%o`/`%%O` underline/overline toggles (stripped), and `%%NNN` numeric codes.
+pub fn expand_cad_control_codes(raw: &str) -> String {
+    if !raw.contains("%%") {
+        return raw.to_string();
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+
+    while i < len {
+        if i + 2 < len && chars[i] == '%' && chars[i + 1] == '%' {
+            let code = chars[i + 2];
+            match code {
+                'c' | 'C' => {
+                    out.push('Ø');
+                    i += 3;
+                    continue;
+                }
+                'd' | 'D' => {
+                    out.push('°');
+                    i += 3;
+                    continue;
+                }
+                'p' | 'P' => {
+                    out.push('±');
+                    i += 3;
+                    continue;
+                }
+                'u' | 'U' | 'o' | 'O' => {
+                    i += 3;
+                    continue;
+                }
+                '%' => {
+                    out.push('%');
+                    i += 3;
+                    continue;
+                }
+                d0 if d0.is_ascii_digit()
+                    && i + 4 < len
+                    && chars[i + 3].is_ascii_digit()
+                    && chars[i + 4].is_ascii_digit() =>
+                {
+                    let num_str: String = chars[i + 2..i + 5].iter().collect();
+                    if let Ok(val) = num_str.parse::<u16>() {
+                        if (32..=255).contains(&val) {
+                            out.push(char::from(val as u8));
+                            i += 5;
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+
+    out
+}
+
 /// Strip AutoCAD MTEXT inline formatting codes into readable plain text.
 ///
 /// Handles `\P` (newline), `\~` (non-breaking space), escaped `\\`/`\{`/`\}`,
@@ -79,7 +144,7 @@ pub fn strip_mtext_formatting(raw: &str) -> String {
         i += 1;
     }
 
-    out.trim().to_string()
+    expand_cad_control_codes(out.trim())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,5 +252,17 @@ mod tests {
         assert_eq!(lines[1].text, "A: 20,00 m²");
         assert!(!lines[1].bold);
         assert!((lines[1].height_scale - 0.82).abs() < 1e-6);
+    }
+
+    #[test]
+    fn expands_classic_cad_control_codes() {
+        assert_eq!(
+            expand_cad_control_codes("%%c150mm 45%%d %%p0.5 %%uSUB%%o %%% %%176%%177%%216"),
+            "Ø150mm 45° ±0.5 SUB % °±Ø"
+        );
+        assert_eq!(
+            strip_mtext_formatting(r"{\fArial|b1;%%c200\P90%%d %%p2}"),
+            "Ø200\n90° ±2"
+        );
     }
 }

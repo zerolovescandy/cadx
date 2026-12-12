@@ -1,15 +1,23 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use acadrust::EntityType;
+use acadrust::entities::AttachmentPoint;
+use acadrust::types::Handle;
+use acadrust::{CadDocument, EntityType};
 use serde::{Deserialize, Serialize};
 
 use crate::cad::cache::open_cached;
 use crate::cad::geometry::{
-    entity_bounds, entity_plain_text, extract_polygon_from_entity, format_handle,
-    is_entity_visible, point_in_polygon_2d, Bounds3D,
+    collect_furniture_footprints, entity_bounds, entity_plain_text, extract_polygon_from_entity,
+    format_handle, is_entity_visible, is_furniture_or_fixture_layer, point_in_polygon_2d,
+    Bounds3D,
 };
-use crate::cad::io::{collect_space_entities, OpenMode, SpaceSelector};
+use crate::cad::text::strip_mtext_formatting;
+use crate::cad::io::{
+    collect_space_entities, ensure_safe_output_path, open_document, save_document, OpenMode,
+    SaveOptions, SpaceSelector,
+};
+use crate::cad::ops::{apply_ops, CadOp};
 use crate::cad::parcel::{ensure_ccw, measure_ring_with_exclusions, ring_area_signed, ring_perimeter};
 use crate::cad::units::{convert_area, parse_unit, unit_from_code};
 use crate::commands::inspect::{AuditIssueDigest, AuditSummary};
@@ -30,6 +38,18 @@ pub struct LintRequest {
     pub include_audit: bool,
     #[serde(default)]
     pub strict: bool,
+    #[serde(default)]
+    pub fix: bool,
+    #[serde(default)]
+    pub output: Option<PathBuf>,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default = "default_true")]
+    pub fix_purge: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_gap_tol() -> f64 {
@@ -53,6 +73,19 @@ pub struct LintCheck {
 }
 
 #[derive(Debug, Serialize)]
+pub struct LintRepairSummary {
+    pub output: String,
+    pub bytes_written: u64,
+    pub closed_polylines: usize,
+    pub removed_zero_length: usize,
+    pub removed_duplicate_lines: usize,
+    pub purged_layers: usize,
+    pub purged_blocks: usize,
+    pub issues_before: usize,
+    pub issues_after: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct LintResponse {
     pub ok: bool,
     pub file: String,
@@ -63,6 +96,8 @@ pub struct LintResponse {
     pub checks: Vec<LintCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<LintRepairSummary>,
 }
 
 fn push_check(
@@ -86,14 +121,150 @@ fn push_check(
     });
 }
 
+struct LintAnalysis {
+    clean: bool,
+    total_issues: usize,
+    verified_area_labels: usize,
+    checks: Vec<LintCheck>,
+    audit: Option<AuditSummary>,
+    zero_len_handles: HashSet<Handle>,
+    dup_remove_handles: HashSet<Handle>,
+    close_poly_handles: HashSet<Handle>,
+}
+
 pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
     let mode = if req.strict {
         OpenMode::Strict
     } else {
         OpenMode::Failsafe
     };
+
+    if req.fix {
+        let out_path = req.output.as_ref().ok_or_else(|| {
+            CadxError::InvalidOperation(
+                "lint --fix requires --output <path> to preserve the original file".to_string(),
+            )
+        })?;
+        ensure_safe_output_path(Some(&req.path), out_path, req.overwrite)?;
+
+        let mut loaded = open_document(&req.path, mode)?;
+        let before = analyze_document(&loaded.document, req)?;
+        let issues_before = before.total_issues;
+
+        let mut closed_polylines = 0usize;
+        for &h in &before.close_poly_handles {
+            if let Some(ent) = loaded.document.get_entity_mut(h) {
+                match ent {
+                    EntityType::LwPolyline(poly) if !poly.is_closed && poly.vertices.len() >= 3 => {
+                        let first = poly.vertices.first().unwrap().location;
+                        let last = poly.vertices.last().unwrap().location;
+                        let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
+                        poly.is_closed = true;
+                        if gap <= req.dup_tolerance.max(1e-9) && poly.vertices.len() > 3 {
+                            poly.vertices.pop();
+                        }
+                        closed_polylines += 1;
+                    }
+                    EntityType::Polyline2D(poly)
+                        if !poly.flags.is_closed() && poly.vertices.len() >= 3 =>
+                    {
+                        let first = poly.vertices.first().unwrap().location;
+                        let last = poly.vertices.last().unwrap().location;
+                        let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
+                        poly.flags.set_closed(true);
+                        if gap <= req.dup_tolerance.max(1e-9) && poly.vertices.len() > 3 {
+                            poly.vertices.pop();
+                        }
+                        closed_polylines += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut removed_zero_length = 0usize;
+        for &h in &before.zero_len_handles {
+            if loaded.document.remove_entity(h).is_some() {
+                removed_zero_length += 1;
+            }
+        }
+
+        let mut removed_duplicate_lines = 0usize;
+        for &h in &before.dup_remove_handles {
+            if loaded.document.remove_entity(h).is_some() {
+                removed_duplicate_lines += 1;
+            }
+        }
+
+        let (purged_layers, purged_blocks) = if req.fix_purge {
+            let layers_before = loaded.document.layers.len();
+            let blocks_before = loaded.document.block_records.len();
+            let _ = apply_ops(
+                &mut loaded.document,
+                &[CadOp::Purge {
+                    layers: true,
+                    blocks: true,
+                }],
+            )?;
+            (
+                layers_before.saturating_sub(loaded.document.layers.len()),
+                blocks_before.saturating_sub(loaded.document.block_records.len()),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let saved = save_document(
+            &mut loaded.document,
+            out_path,
+            &SaveOptions {
+                overwrite: req.overwrite,
+                version: None,
+                binary_dxf: false,
+            },
+        )?;
+        let after = analyze_document(&loaded.document, req)?;
+
+        return Ok(LintResponse {
+            ok: true,
+            file: req.path.display().to_string(),
+            space: req.space.label(),
+            clean: after.clean,
+            total_issues: after.total_issues,
+            verified_area_labels: after.verified_area_labels,
+            checks: after.checks,
+            audit: after.audit,
+            repair: Some(LintRepairSummary {
+                output: saved.path.display().to_string(),
+                bytes_written: saved.bytes_written,
+                closed_polylines,
+                removed_zero_length,
+                removed_duplicate_lines,
+                purged_layers,
+                purged_blocks,
+                issues_before,
+                issues_after: after.total_issues,
+            }),
+        });
+    }
+
     let (loaded, _) = open_cached(&req.path, mode)?;
-    let doc = &loaded.document;
+    let analysis = analyze_document(&loaded.document, req)?;
+
+    Ok(LintResponse {
+        ok: true,
+        file: req.path.display().to_string(),
+        space: req.space.label(),
+        clean: analysis.clean,
+        total_issues: analysis.total_issues,
+        verified_area_labels: analysis.verified_area_labels,
+        checks: analysis.checks,
+        audit: analysis.audit,
+        repair: None,
+    })
+}
+
+fn analyze_document(doc: &CadDocument, req: &LintRequest) -> Result<LintAnalysis, CadxError> {
     let entities = collect_space_entities(doc, &req.space)?;
     let cap = req.max_samples.clamp(1, 200);
     let dup_tol = req.dup_tolerance.max(1e-9);
@@ -113,8 +284,11 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
 
     // 1. Duplicate lines & zero-length entities
     let mut lines: Vec<(String, [f64; 3], [f64; 3])> = Vec::new();
+    let mut line_meta: Vec<(Handle, String)> = Vec::new();
     let mut zero_len = Vec::new();
+    let mut zero_len_handles = HashSet::new();
     let mut nearly_closed = Vec::new();
+    let mut close_poly_handles = HashSet::new();
     let mut layer_zero = Vec::new();
     let mut hidden_ents = Vec::new();
     let mut broken_blocks = Vec::new();
@@ -128,7 +302,8 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
     let mut cota_layer_texts: HashMap<String, Vec<(String, String)>> = HashMap::new();
 
     for ent in &entities {
-        let h = format_handle(ent.common().handle);
+        let raw_h = ent.common().handle;
+        let h = format_handle(raw_h);
         let layer_name = ent.common().layer.clone();
         if layer_name == "0" {
             layer_zero.push(h.clone());
@@ -155,12 +330,14 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
             EntityType::Line(line) => {
                 if line.length() <= dup_tol {
                     zero_len.push(h.clone());
+                    zero_len_handles.insert(raw_h);
                 } else {
                     lines.push((
                         h.clone(),
                         [line.start.x, line.start.y, line.start.z],
                         [line.end.x, line.end.y, line.end.z],
                     ));
+                    line_meta.push((raw_h, layer_name.clone()));
                     if is_area_layer(&layer_name) {
                         area_layer_lines
                             .entry(layer_name.clone())
@@ -178,6 +355,7 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
             }
             EntityType::Circle(c) if c.radius <= dup_tol => {
                 zero_len.push(h.clone());
+                zero_len_handles.insert(raw_h);
             }
             EntityType::LwPolyline(poly) => {
                 if !poly.is_closed
@@ -189,6 +367,7 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
                     let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
                     if gap <= gap_tol {
                         nearly_closed.push(format!("{h} (gap={gap:.4})"));
+                        close_poly_handles.insert(raw_h);
                     } else if is_area_layer(&layer_name) {
                         open_area_boundaries.push(format!(
                             "{h} (layer={}, open LWPOLYLINE, gap={gap:.4})",
@@ -207,6 +386,7 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
                     let gap = ((last.x - first.x).powi(2) + (last.y - first.y).powi(2)).sqrt();
                     if gap <= gap_tol {
                         nearly_closed.push(format!("{h} (gap={gap:.4})"));
+                        close_poly_handles.insert(raw_h);
                     } else if is_area_layer(&layer_name) {
                         open_area_boundaries.push(format!(
                             "{h} (layer={}, open POLYLINE2D, gap={gap:.4})",
@@ -257,13 +437,22 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
 
     // Check duplicate lines (canonical endpoint ordering, O(N^2) capped safely at 5000 lines)
     let mut dup_lines = Vec::new();
+    let mut dup_remove_handles = HashSet::new();
     let scan_cap = lines.len().min(5000);
     for (i, (ref h1, a1, b1)) in lines.iter().take(scan_cap).enumerate() {
-        for (ref h2, a2, b2) in lines.iter().take(scan_cap).skip(i + 1) {
+        let (raw_h1, ref lay1) = line_meta[i];
+        for (offset, (ref h2, a2, b2)) in lines.iter().take(scan_cap).skip(i + 1).enumerate() {
+            let j = i + 1 + offset;
+            let (raw_h2, ref lay2) = line_meta[j];
             let same_dir = dist3(*a1, *a2) <= dup_tol && dist3(*b1, *b2) <= dup_tol;
             let rev_dir = dist3(*a1, *b2) <= dup_tol && dist3(*b1, *a2) <= dup_tol;
             if same_dir || rev_dir {
                 dup_lines.push(format!("{h1} == {h2}"));
+                if lay1.eq_ignore_ascii_case(lay2)
+                    && !dup_remove_handles.contains(&raw_h1)
+                {
+                    dup_remove_handles.insert(raw_h2);
+                }
             }
         }
     }
@@ -310,6 +499,12 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
         &cota_layer_dims,
         &cota_layer_texts,
     );
+    let text_overlaps_furniture =
+        if matches!(req.space, SpaceSelector::Model | SpaceSelector::All) {
+            detect_text_overlaps_furniture(doc)
+        } else {
+            Vec::new()
+        };
 
     push_check(
         &mut checks,
@@ -407,6 +602,14 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
         "Dimension layer uses loose LINE + TEXT instead of native CAD DIMENSION entities.".to_string(),
         cap,
     );
+    push_check(
+        &mut checks,
+        "text_overlaps_furniture",
+        "warning",
+        text_overlaps_furniture,
+        "TEXT/MTEXT annotation overlaps furniture or fixture bounding box. Move label to clear floor space or omit position in add_area_label for automatic collision-free placement.".to_string(),
+        cap,
+    );
 
     let audit = if req.include_audit {
         let report = doc.audit();
@@ -434,15 +637,15 @@ pub fn run(req: &LintRequest) -> Result<LintResponse, CadxError> {
     let total_issues: usize = checks.iter().map(|c| c.count).sum();
     let clean = total_issues == 0 && audit.as_ref().map(|a| a.clean).unwrap_or(true);
 
-    Ok(LintResponse {
-        ok: true,
-        file: req.path.display().to_string(),
-        space: req.space.label(),
+    Ok(LintAnalysis {
         clean,
         total_issues,
         verified_area_labels,
         checks,
         audit,
+        zero_len_handles,
+        dup_remove_handles,
+        close_poly_handles,
     })
 }
 
@@ -861,6 +1064,148 @@ fn detect_non_native_dimensions(
                 out.push(format!(
                     "{h} (layer={layer}, '{sample}' with {line_cnt} LINEs and 0 native DIMENSIONs)"
                 ));
+            }
+        }
+    }
+    out
+}
+
+fn is_sheet_or_table_layer(layer: &str) -> bool {
+    let u = layer.trim().to_ascii_uppercase();
+    [
+        "CARIMBO",
+        "PRANCHA",
+        "MARGEM",
+        "QUADRO",
+        "LEGENDA",
+        "SELO",
+        "TITLE",
+        "BORDER",
+    ]
+    .iter()
+    .any(|kw| u.contains(kw))
+}
+
+fn approx_text_box_2d(
+    ins: [f64; 2],
+    w: f64,
+    h: f64,
+    rot_rad: f64,
+    horiz_align: i8, // -1 left, 0 center, 1 right
+    vert_align: i8,  // -1 bottom, 0 middle, 1 top
+) -> [f64; 4] {
+    let (x0, x1) = match horiz_align {
+        0 => (-w * 0.5, w * 0.5),
+        1 => (-w, 0.0),
+        _ => (0.0, w),
+    };
+    let (y0, y1) = match vert_align {
+        0 => (-h * 0.5, h * 0.5),
+        1 => (-h, 0.0),
+        _ => (0.0, h),
+    };
+    let (s, c) = rot_rad.sin_cos();
+    let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for [lx, ly] in corners {
+        let wx = ins[0] + lx * c - ly * s;
+        let wy = ins[1] + lx * s + ly * c;
+        min_x = min_x.min(wx);
+        min_y = min_y.min(wy);
+        max_x = max_x.max(wx);
+        max_y = max_y.max(wy);
+    }
+    [min_x, min_y, max_x, max_y]
+}
+
+fn detect_text_overlaps_furniture(doc: &CadDocument) -> Vec<String> {
+    let footprints = collect_furniture_footprints(doc, &SpaceSelector::Model);
+    if footprints.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entities) = collect_space_entities(doc, &SpaceSelector::Model) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for ent in entities {
+        if !is_entity_visible(doc, ent, None) {
+            continue;
+        }
+        let layer = ent.common().layer.as_str();
+        if is_furniture_or_fixture_layer(layer) || is_sheet_or_table_layer(layer) {
+            continue;
+        }
+        let (handle, preview, tb, text_h) = match ent {
+            EntityType::Text(t) => {
+                let clean = entity_plain_text(ent).unwrap_or_default();
+                if clean.trim().is_empty() {
+                    continue;
+                }
+                let h = t.height.abs().max(0.05);
+                let w = (clean.chars().count().max(1) as f64) * h * 0.58;
+                let tb = approx_text_box_2d(
+                    [t.insertion_point.x, t.insertion_point.y],
+                    w,
+                    h,
+                    t.rotation,
+                    -1,
+                    -1,
+                );
+                (format_handle(t.common.handle), clean, tb, h)
+            }
+            EntityType::MText(m) => {
+                let raw = m.value.replace('\r', "");
+                let lines: Vec<String> = raw
+                    .split("\\P")
+                    .flat_map(|s| s.split('\n'))
+                    .map(|s| strip_mtext_formatting(s).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if lines.is_empty() {
+                    continue;
+                }
+                let h = m.height.abs().max(0.05);
+                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1);
+                let total_h = (lines.len() as f64) * h * 1.25;
+                let w = (max_chars as f64) * h * 0.58;
+                let (ha, va) = match m.attachment_point {
+                    AttachmentPoint::TopLeft => (-1, 1),
+                    AttachmentPoint::TopCenter => (0, 1),
+                    AttachmentPoint::TopRight => (1, 1),
+                    AttachmentPoint::MiddleLeft => (-1, 0),
+                    AttachmentPoint::MiddleCenter => (0, 0),
+                    AttachmentPoint::MiddleRight => (1, 0),
+                    AttachmentPoint::BottomLeft => (-1, -1),
+                    AttachmentPoint::BottomCenter => (0, -1),
+                    AttachmentPoint::BottomRight => (1, -1),
+                };
+                let tb = approx_text_box_2d(
+                    [m.insertion_point.x, m.insertion_point.y],
+                    w,
+                    total_h,
+                    m.rotation,
+                    ha,
+                    va,
+                );
+                (format_handle(m.common.handle), lines.join(" "), tb, h)
+            }
+            _ => continue,
+        };
+
+        let tol = (text_h * 0.15).max(0.02);
+        for fb in &footprints {
+            let ox = tb[2].min(fb.max[0]) - tb[0].max(fb.min[0]);
+            let oy = tb[3].min(fb.max[1]) - tb[1].max(fb.min[1]);
+            if ox > tol && oy > tol {
+                out.push(format!(
+                    "{handle} ('{preview}' on {layer}) overlaps furniture bbox [{:.2},{:.2}]..[{:.2},{:.2}]",
+                    fb.min[0], fb.min[1], fb.max[0], fb.max[1]
+                ));
+                break;
             }
         }
     }

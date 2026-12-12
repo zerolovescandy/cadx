@@ -202,6 +202,7 @@ pub fn run(req: &SplitRequest) -> Result<SplitResponse, CadxError> {
         frozen: false,
         locked: false,
         off: false,
+        plottable: None,
     });
     ops.push(CadOp::CreateLayer {
         name: lbl_layer.clone(),
@@ -212,6 +213,7 @@ pub fn run(req: &SplitRequest) -> Result<SplitResponse, CadxError> {
         frozen: false,
         locked: false,
         off: false,
+        plottable: None,
     });
 
     for (idx, lot) in result.lots.iter().enumerate() {
@@ -232,6 +234,7 @@ pub fn run(req: &SplitRequest) -> Result<SplitResponse, CadxError> {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         });
         ops.push(CadOp::CreateLayer {
             name: hatch_layer.clone(),
@@ -242,6 +245,7 @@ pub fn run(req: &SplitRequest) -> Result<SplitResponse, CadxError> {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         });
 
         let outer_pts: Vec<PolyPointInput> = lot

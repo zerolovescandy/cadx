@@ -31,7 +31,9 @@ Projetado com a mesma filosofia de ferramentas como `sculta` e `fastsh`:
 │   ├── cad/
 │   │   ├── mod.rs
 │   │   ├── cache.rs          # Cache LRU em memória invalidado em gravações
-│   │   ├── text.rs           # Limpeza de códigos inline de formatação MTEXT
+│   │   ├── ctb.rs            # Parser .ctb/.stb (PIA/zlib e texto) + presets (monochrome, grayscale, screening)
+│   │   ├── geojson.rs        # Exportador RFC 7946 GeoJSON (polilinhas, polígonos, hachuras com furos, blocos)
+│   │   ├── text.rs           # Limpeza de MTEXT + códigos clássicos %%c/%%d/%%p/%%u/%%o/%%nnn
 │   │   ├── units.rs          # Tabela $INSUNITS, $MEASUREMENT e conversões lineares/área
 │   │   ├── io.rs             # Leitura mmap/failsafe/recover, sha256, gravação atômica e espaços/layouts
 │   │   ├── geometry.rs       # Métricas, estilos, vértices/arestas exatos, polígono/proximidade
@@ -46,7 +48,8 @@ Projetado com a mesma filosofia de ferramentas como `sculta` e `fastsh`:
 │   │   ├── query.rs          # Filtros espaciais/atributos + include_geometry + quantitativos
 │   │   ├── edit.rs           # Edição segura para novo arquivo (ou --dry-run)
 │   │   ├── generate.rs       # Geração determinística de DWG/DXF
-│   │   ├── convert.rs        # Conversão DWG <-> DXF e entre versões
+│   │   ├── geojson.rs        # Exportação RFC 7946 GeoJSON (CLI export-geojson / MCP cad_export_geojson)
+│   │   ├── convert.rs        # Conversão DWG <-> DXF, versões e .geojson
 │   │   ├── diff.rs           # Deltas agregados e entidades modificadas (moved/layer/text/geom)
 │   │   ├── preview.rs        # Preview SVG ou PNG (inline base64 / arquivo)
 │   │   ├── plot.rs           # Plotagem PDF vetorial + PNG opcional (--png-output) + auditoria de margens
@@ -114,6 +117,7 @@ cadx takeoff planta.dwg --visible-only --expand-blocks --unit m --format csv --o
 
 ```bash
 cadx lint planta.dwg --gap-tolerance 5.0 --audit --pretty
+cadx lint planta.dwg --fix --output planta_corrigida.dwg --pretty
 ```
 
 ### 3. Gerar, editar e comparar revisões (`generate` / `edit` / `diff`)
@@ -146,7 +150,14 @@ cadx split terreno.dwg --output divisao_opt2.dwg --boundary-layer PERIMETRO --ex
 
 ```bash
 # Plotagem automática: segue o layout do DWG ou usa ABNT A0 (1189x841 mm, margens 25/10/10/10 mm) + PNG visual opcional
-cadx plot arquitetura.dwg --output prancha_A0.pdf --png-output prancha_A0.png --layer-desc "ARQ-PISO=Piso Ceramico" --layer-desc "ARQ-VEGETACAO=Area Verde"
+cadx plot arquitetura.dwg --output prancha_A0.pdf --png-output prancha_A0.png --ctb monochrome --layer-desc "ARQ-PISO=Piso Ceramico" --layer-desc "ARQ-VEGETACAO=Area Verde"
+
+# Plotagem multi-página com todos os layouts do Paper Space no mesmo PDF
+cadx plot arquitetura.dwg --output caderno_completo.pdf --all-layouts --ctb grayscale
+
+# Exportar desenho ou gleba para GeoJSON (RFC 7946)
+cadx export-geojson terreno.dwg --output terreno.geojson
+cadx convert terreno.dwg --output terreno.geojson
 
 # Configurar Paper Space ABNT A0 + carimbo + Viewport 1:50 mantendo Model Space em escala real 1:1
 cadx generate planta.dwg --units m --require-layers --ops '[
@@ -180,7 +191,7 @@ O servidor MCP (`initialize.instructions`), o validador QA (`lint`) e o gate obr
 1. **Geometria e anotações nativas (`1:1` no Model Space):** ambientes, pisos e perímetros são desenhados como `LWPOLYLINE` fechada (nunca segmentos soltos); textos e cotas usam exclusivamente entidades nativas `TEXT`/`MTEXT`/`DIMENSION`. O desenho fica em escala real `1:1` no Model Space e escalas (`1:50`, `1:100`) ficam nas `Viewport`s do Paper Space (`configure_layout`).
 2. **Herdar padrão DWG e default ABNT A0 (`1189x841 mm`, margens `25/10/10/10 mm`):** `cad_inspect.standards` expõe `STYLE`, `DIMSTYLE`, `LTYPE`, carimbos e configurações de layout existentes. Em pranchas novas, `configure_layout` e `cad_plot` adotam ABNT A0 por padrão com margens `25 mm` esquerda / `10 mm` demais e carimbo estruturado, exportando PDF vetorial e PNG (`--png-output`).
 3. **Mapeamento de PDFs de referência (`pdf-ref`):** extrai textos, coordenadas, vetores e cores de PDFs em Rust puro (`flate2`) e classifica cada componente em layers semânticas (`ARQ-PISO`, `ARQ-PAREDE`, `ARQ-VEGETACAO`, `ARQ-COTA`, `ARQ-TEXTO`), evitando geometria na layer `"0"`.
-4. **Áreas sempre medidas no CAD e auditoria `verify`:** `add_area_label` mede polígonos/exclusões diretamente da geometria, e `verify` / `cad_verify` valida obrigatoriamente layer `"0"` vazia, polilinhas fechadas, cotas/textos nativos, compatibilidade das áreas anotadas e enquadramento nas margens.
+4. **Áreas sempre medidas no CAD, layers não-plotáveis e auditoria `verify`:** `add_area_label` mede polígonos/exclusões diretamente da geometria, desviando automaticamente de mobiliário (`avoid_furniture: true`). Polígonos auxiliares de cálculo de área devem ficar em `ARQ-AREA` (ou `plottable: false`) para serem medidos sem aparecer na plotagem final. `add_furniture` aceita `facing`, `against_wall` (`0°` = frente Sul/`-Y`) e `anchor` (`top_left`, `bottom_right`, `back`, etc.) para encosto rente a paredes e cantos. `verify` / `cad_verify` valida layer `"0"` vazia, polilinhas fechadas, cotas/textos nativos, ausência de texto sobre mobiliário (`text_overlaps_furniture`), compatibilidade das áreas anotadas e enquadramento nas margens.
 
 ---
 
@@ -197,19 +208,20 @@ O servidor MCP (`initialize.instructions`), o validador QA (`lint`) e o gate obr
 }
 ```
 
-#### Ferramentas MCP expostas (15 tools)
+#### Ferramentas MCP expostas (16 tools)
 - `cad_inspect` — Leitura rápida em cache + resumo de layers, blocos (com blocos dinâmicos), `standards` (`STYLE`/`DIMSTYLE`/`LTYPE`/carimbos), layouts, unidades, hash `sha256`, limites e auditoria.
-- `cad_query` — Filtros por espaço, layer, tipo, cor, visibilidade, bloco, `ATTRIB`, `MTEXT` limpo, polígono/handle (`inside_handle`), proximidade (`near`) e `include_geometry` (vértices, arestas e azimutes exatos).
-- `cad_edit` — Aplicação determinística de 28 operações CAD (com `line_weight`, `line_type`, `transparency` e máscara/alinhamento em `MTEXT`) em um novo arquivo (`overwrite: false` e `dry_run: true`).
+- `cad_query` — Filtros por espaço, layer, tipo, cor, visibilidade, bloco, `ATTRIB`, `MTEXT` limpo (com expansão `%%c`/`%%d`/`%%p`), polígono/handle (`inside_handle`), proximidade (`near`) e `include_geometry` (vértices, arestas e azimutes exatos).
+- `cad_edit` — Aplicação determinística de operações CAD (com `line_weight`, `line_type`, `transparency` e máscara/alinhamento em `MTEXT`) em um novo arquivo (`overwrite: false` e `dry_run: true`).
 - `cad_generate` — Criação de `.dwg` ou `.dxf` do zero com unidades e schema `oneOf` completo das operações.
-- `cad_convert` — Conversão segura entre `.dwg` e `.dxf` e versões R12–R2018+.
+- `cad_convert` — Conversão segura entre `.dwg`, `.dxf` (versões R12–R2018+) e `.geojson`.
 - `cad_diff` — Comparação entre revisões com deltas de metragem, área, layers, blocos e `modified_entities` por handle.
-- `cad_preview` — Preview SVG ou PNG multimodal (`image/png` direto para agentes visuais), respeitando estilos, layers ocultos e unidades de bloco.
-- `cad_plot` — Plotagem PDF vetorial nativa (A4–A0 ou `WxH mm`) com margens exatas em mm, espessura, tracejado, transparência, texto WinAnsi pesquisável e conferência automática `actual_margins_mm`/`margin_ok` (PNG inline opcional).
+- `cad_preview` — Preview SVG ou PNG multimodal (`image/png` direto para agentes visuais), respeitando estilos, tabelas `.ctb`/`.stb`, `WIPEOUT`, `Viewport`s (com `frozen_layers`, recorte poligonal e `twist_angle`), layers ocultos e unidades de bloco.
+- `cad_plot` — Plotagem PDF vetorial nativa (A4–A0 ou `WxH mm`, incluindo `--all-layouts` multi-página) com margens exatas em mm, tabelas `.ctb`/`.stb`, `WIPEOUT`, `Viewport`s completos, hachuras com padrão explícito, texto WinAnsi pesquisável e conferência automática `actual_margins_mm`/`margin_ok` (PNG inline opcional).
+- `cad_export_geojson` — Exporta entidades filtradas (polilinhas, polígonos, hachuras com furos, blocos expandidos e textos) para GeoJSON RFC 7946 em arquivo ou inline.
 - `cad_analyze_parcel` — Extrai vértices, arestas, comprimentos, azimutes, direções cardeais, confrontantes próximos, área bruta, exclusões (`APP`), área útil e ponto interior de rótulo (*pole of inaccessibility*).
 - `cad_split_area` — Subdivisão booleana exata por % (ex.: `46.15 / 53.85`) na testada + área útil (com `flip`), gerando polígonos, hachuras transparentes, divisa tracejada e `MTEXT` com máscara.
 - `cad_batch` — Execução paralela via `rayon` (`inspect` com detecção de duplicatas `sha256`, `lint`, `plot`, `convert`) sobre arquivos, diretórios ou wildcards.
-- `cad_lint` — QA geométrico (linhas duplicadas, polilinhas quase fechadas, layer `"0"`, texto explodido em linhas, rótulos de área divergentes do CAD, entidades ocultas, XREFs quebrados, textos sobrepostos).
+- `cad_lint` — QA geométrico (linhas duplicadas, polilinhas quase fechadas, layer `"0"`, texto explodido em linhas, rótulos de área divergentes do CAD, entidades ocultas, XREFs quebrados, textos sobrepostos) com reparo automático seguro (`fix: true` + `output`).
 - `cad_extract_pdf_ref` — Leitor puro-Rust de PDFs de referência que extrai páginas, vetores, cores RGB, textos com coordenadas e sugestões automáticas de layers semânticos (`ARQ-PISO`, `ARQ-PAREDE`, `ARQ-VEGETACAO`, `ARQ-COTA`, `ARQ-TEXTO`, etc.).
 - `cad_verify` — Gate obrigatório de auditoria final antes de concluir qualquer entrega CAD (valida layer `"0"` vazia, polilinhas de área fechadas, anotações nativas, compatibilidade de áreas medidas e enquadramento nas margens da prancha/PDF).
 - `cad_takeoff` — Exportação de quantitativos em Markdown, CSV ou JSON.

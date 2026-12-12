@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
 use crate::commands::{
-    batch, convert, diff, edit, generate, inspect, lint, parcel, pdf_ref, plot, preview, query,
-    split, takeoff, verify,
+    batch, convert, diff, edit, generate, geojson, inspect, lint, parcel, pdf_ref, plot, preview,
+    query, split, takeoff, verify,
 };
 use crate::error::CadxError;
 use crate::mcp::protocol::{McpToolContent, McpToolResult, McpToolSpec};
@@ -73,7 +73,8 @@ fn ops_item_schema() -> Value {
                     "transparency": { "type": "number", "minimum": 0.0, "maximum": 95.0, "description": "0.0..=0.95 (or 0..95 percent)" },
                     "frozen": { "type": "boolean" },
                     "locked": { "type": "boolean" },
-                    "off": { "type": "boolean" }
+                    "off": { "type": "boolean" },
+                    "plottable": { "type": "boolean", "description": "Whether the layer prints in PDF/preview (default true; automatically false for DEFPOINTS, NOPLOT, ARQ-AREA, CALC-AREA, AUX-AREA)" }
                 },
                 "required": ["op", "name"]
             },
@@ -87,7 +88,8 @@ fn ops_item_schema() -> Value {
                     "transparency": { "type": "number" },
                     "frozen": { "type": "boolean" },
                     "locked": { "type": "boolean" },
-                    "off": { "type": "boolean" }
+                    "off": { "type": "boolean" },
+                    "plottable": { "type": "boolean", "description": "Whether the layer prints in PDF/preview" }
                 },
                 "required": ["op", "name"]
             },
@@ -282,7 +284,8 @@ fn ops_item_schema() -> Value {
                     "attachment": { "type": "string" },
                     "background_mask": { "type": "boolean" },
                     "text_frame": { "type": "boolean" },
-                    "locale": { "type": "string", "description": "Optional regional locale (pt-BR, en-CA, fr-CA, en-US, en-GB, es) overriding set_locale" }
+                    "locale": { "type": "string", "description": "Optional regional locale (pt-BR, en-CA, fr-CA, en-US, en-GB, es) overriding set_locale" },
+                    "avoid_furniture": { "type": "boolean", "default": true, "description": "When position is omitted, automatically avoid overlapping furniture/fixture bounding boxes while keeping room net area unchanged" }
                 },
                 "required": ["op", "height"]
             }
@@ -663,12 +666,15 @@ fn ops_item_schema() -> Value {
         "required": ["op", "position"]
     }));
     variants.push(json!({
-        "description": "Insert an embedded vector CAD furniture block or sanitary fixture in plan (backed by open-license CAD DXF blocks; defaults to ARQ-MOBILIARIO or ARQ-LOUCAS)",
+        "description": "Insert an embedded vector CAD furniture block or sanitary fixture in plan (native angle_deg=0 has back at +Y and front facing SOUTH/-Y; prefer facing/against_wall and anchor for flush corner/wall placement)",
         "properties": {
             "op": { "const": "add_furniture" },
             "item": { "type": "string", "description": "Supported items: sofa_3, sofa_2, sofa_l, armchair, coffee_table, tv_rack, dining_table_4, dining_table_6, bed_double, bed_single, nightstand, wardrobe, desk, kitchen_counter, stove_4, fridge, washer, toilet, sink_vanity, shower, bathtub, outdoor_set, lounger (plus PT-BR aliases)" },
             "position": pt,
-            "angle_deg": { "type": "number", "default": 0.0 },
+            "angle_deg": { "type": "number", "default": 0.0, "description": "CCW rotation in degrees (0=faces South/-Y, 90=East/+X, 180=North/+Y, 270=West/-X)" },
+            "facing": { "type": "string", "description": "Semantic facing direction: north, south, east, west (or norte, sul, leste, oeste)" },
+            "against_wall": { "type": "string", "description": "Wall the back rests against (north, south, east, west / norte, sul, leste, oeste); automatically faces opposite direction into the room" },
+            "anchor": { "type": "string", "default": "center", "description": "Reference point on the rotated footprint placed at position: center, bottom_left, bottom_right, top_left, top_right, top_center, bottom_center, left_center, right_center, back" },
             "width": { "type": "number" },
             "depth": { "type": "number" },
             "flip_x": { "type": "boolean", "default": false },
@@ -877,6 +883,7 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "include_hidden": { "type": "boolean", "default": false },
                     "monochrome": { "type": "boolean", "default": false },
                     "style": { "type": "string", "enum": ["color", "monochrome", "architectural"], "description": "Visual style: 'architectural' (gray filled walls, terracotta dimensions, muted furniture/trees) or 'monochrome'" },
+                    "ctb": { "type": "string", "description": "Path to AutoCAD .ctb/.stb plot style file or preset ('acad', 'monochrome', 'grayscale', 'screening', 'screening25', 'screening75')" },
                     "locale": { "type": "string", "description": "Regional decimal/typography locale: 'pt-BR', 'en-CA', 'fr-CA', 'en-US', 'en-GB', 'es'" },
                     "strict": { "type": "boolean", "default": false }
                 }
@@ -895,6 +902,10 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "dup_tolerance": { "type": "number", "default": 0.001 },
                     "max_samples": { "type": "integer", "default": 20, "minimum": 1, "maximum": 200 },
                     "include_audit": { "type": "boolean", "default": false },
+                    "fix": { "type": "boolean", "default": false, "description": "Safely auto-repair nearly-closed polylines, zero-length entities, same-layer duplicate lines, and unused layers/blocks into 'output'" },
+                    "output": { "type": "string", "description": "Required output .dwg/.dxf path when fix=true" },
+                    "overwrite": { "type": "boolean", "default": false },
+                    "fix_purge": { "type": "boolean", "default": true, "description": "Purge unused layers and blocks during fix=true" },
                     "strict": { "type": "boolean", "default": false }
                 }
             }),
@@ -960,6 +971,8 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                     "include_hidden": { "type": "boolean", "default": false },
                     "monochrome": { "type": "boolean", "default": false },
                     "style": { "type": "string", "enum": ["color", "monochrome", "architectural"], "description": "Plot style: 'architectural' (soft gray solid walls, terracotta dims, crisp hierarchy) or 'monochrome' (pure ABNT black/gray)" },
+                    "ctb": { "type": "string", "description": "Path to AutoCAD .ctb/.stb plot style file or preset ('acad', 'monochrome', 'grayscale', 'screening', 'screening25', 'screening75')" },
+                    "all_layouts": { "type": "boolean", "default": false, "description": "Plot all non-empty Paper Space layouts ordered by tab_order into a single multi-page PDF" },
                     "locale": { "type": "string", "description": "Regional decimal/typography locale: 'pt-BR', 'en-CA', 'fr-CA', 'en-US', 'en-GB', 'es'" },
                     "title": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false },
@@ -1084,6 +1097,27 @@ pub fn list_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "cad_export_geojson",
+            description: "Export CAD entities (polylines, polygons, hatches with holes, circles, arcs, blocks, and text annotations) to an RFC 7946 GeoJSON FeatureCollection file or inline JSON.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "output": { "type": "string", "description": "Optional .geojson output path (omit to return FeatureCollection inline)" },
+                    "overwrite": { "type": "boolean", "default": false },
+                    "inline": { "type": "boolean", "default": false },
+                    "space": { "type": "string", "default": "model" },
+                    "filter": filter_schema(),
+                    "include_hidden": { "type": "boolean", "default": false },
+                    "expand_blocks": { "type": "boolean", "default": true },
+                    "include_text": { "type": "boolean", "default": true },
+                    "curve_segments": { "type": "integer", "default": 32, "minimum": 8, "maximum": 256 },
+                    "strict": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -1161,6 +1195,12 @@ pub fn call_tool(name: &str, args: Value) -> McpToolResult {
                 CadxError::InvalidOperation(format!("invalid cad_extract_pdf_ref arguments: {e}"))
             })
             .and_then(|req| pdf_ref::run(&req))
+            .and_then(|resp| serialize_json(&resp, false)),
+        "cad_export_geojson" => serde_json::from_value::<geojson::GeoJsonRequest>(args)
+            .map_err(|e| {
+                CadxError::InvalidOperation(format!("invalid cad_export_geojson arguments: {e}"))
+            })
+            .and_then(|req| geojson::run(&req))
             .and_then(|resp| serialize_json(&resp, false)),
         _ => Err(CadxError::InvalidOperation(format!(
             "unknown tool '{name}'"

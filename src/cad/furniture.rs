@@ -5,7 +5,9 @@ use crate::cad::arch::{
     add_ent, ensure_layer_styled, make_closed_bulge_polyline, make_closed_polyline, make_line,
     make_mtext_label,
 };
-use crate::cad::block_library::{emit_embedded_block, EmbeddedBlockId, EmbeddedEmitOptions};
+use crate::cad::block_library::{
+    embedded_block_actual_size, emit_embedded_block, EmbeddedBlockId, EmbeddedEmitOptions,
+};
 use crate::cad::io::SpaceSelector;
 use crate::cad::ops::{ApplyOpsSummary, LineWeightInput};
 use crate::error::CadxError;
@@ -159,6 +161,200 @@ fn emit_line_local(
     Ok(())
 }
 
+/// Native orientation convention for all directional furniture/fixtures at `angle_deg = 0.0`:
+/// - Back / wall-resting side is at `+Y` (North).
+/// - Front / user-facing side faces `-Y` (South).
+/// CCW rotation (`angle_deg`): `0° = faces South (-Y)`, `90° = faces East (+X)`,
+/// `180° = faces North (+Y)`, `270° = faces West (-X)`.
+fn parse_cardinal_facing(raw: &str) -> Result<f64, CadxError> {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "south" | "sul" | "s" | "-y" => Ok(0.0),
+        "east" | "leste" | "e" | "l" | "+x" => Ok(90.0),
+        "north" | "norte" | "n" | "+y" => Ok(180.0),
+        "west" | "oeste" | "w" | "o" | "-x" => Ok(270.0),
+        _ => Err(CadxError::InvalidOperation(format!(
+            "unsupported furniture facing '{raw}' (expected: north, south, east, west / norte, sul, leste, oeste)"
+        ))),
+    }
+}
+
+fn parse_against_wall_facing(raw: &str) -> Result<f64, CadxError> {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "north" | "norte" | "n" | "+y" => Ok(0.0),   // backed against North wall -> faces South
+        "west" | "oeste" | "w" | "o" | "-x" => Ok(90.0), // backed against West wall -> faces East
+        "south" | "sul" | "s" | "-y" => Ok(180.0),  // backed against South wall -> faces North
+        "east" | "leste" | "e" | "l" | "+x" => Ok(270.0), // backed against East wall -> faces West
+        _ => Err(CadxError::InvalidOperation(format!(
+            "unsupported against_wall '{raw}' (expected: north, south, east, west / norte, sul, leste, oeste)"
+        ))),
+    }
+}
+
+/// Resolve the effective CCW rotation angle from `angle_deg`, `facing`, and `against_wall`.
+pub fn resolve_furniture_angle(
+    angle_deg: f64,
+    facing: Option<&str>,
+    against_wall: Option<&str>,
+) -> Result<f64, CadxError> {
+    let f_ang = facing
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_cardinal_facing)
+        .transpose()?;
+    let w_ang = against_wall
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_against_wall_facing)
+        .transpose()?;
+
+    match (f_ang, w_ang) {
+        (Some(fa), Some(wa)) => {
+            let diff = ((fa - wa).rem_euclid(360.0)).min((wa - fa).rem_euclid(360.0));
+            if diff > 1e-6 {
+                return Err(CadxError::InvalidOperation(format!(
+                    "conflicting furniture orientation: facing resolves to {fa}° while against_wall resolves to {wa}°"
+                )));
+            }
+            Ok(fa)
+        }
+        (Some(fa), None) => Ok(fa),
+        (None, Some(wa)) => Ok(wa),
+        (None, None) => Ok(angle_deg),
+    }
+}
+
+fn actual_local_footprint(canon: &str, w: f64, d: f64) -> Result<[f64; 2], CadxError> {
+    match canon {
+        "sofa_3" => embedded_block_actual_size(EmbeddedBlockId::Sofa3, Some(w), Some(d), None),
+        "sofa_2" => embedded_block_actual_size(EmbeddedBlockId::Sofa2, Some(w), Some(d), None),
+        "armchair" => embedded_block_actual_size(EmbeddedBlockId::Armchair, Some(w), Some(d), None),
+        "chair_wood" => {
+            embedded_block_actual_size(EmbeddedBlockId::ChairWood, Some(w), Some(d), None)
+        }
+        "coffee_table" => {
+            embedded_block_actual_size(EmbeddedBlockId::CoffeeTable, Some(w), Some(d), None)
+        }
+        "bed_double" => {
+            embedded_block_actual_size(EmbeddedBlockId::BedDouble, Some(w), Some(d), None)
+        }
+        "bed_single" => {
+            embedded_block_actual_size(EmbeddedBlockId::BedSingle, Some(w), Some(d), None)
+        }
+        "nightstand" => {
+            embedded_block_actual_size(EmbeddedBlockId::Nightstand, Some(w), Some(d), None)
+        }
+        "desk" => embedded_block_actual_size(EmbeddedBlockId::Desk, Some(w), Some(d), None),
+        "stove_4" => embedded_block_actual_size(EmbeddedBlockId::Stove4, Some(w), Some(d), None),
+        "fridge" => embedded_block_actual_size(EmbeddedBlockId::Fridge, Some(w), Some(d), None),
+        "washer" => embedded_block_actual_size(EmbeddedBlockId::Washer, Some(w), Some(d), None),
+        "toilet" => embedded_block_actual_size(EmbeddedBlockId::Toilet, Some(w), Some(d), None),
+        "shower" => embedded_block_actual_size(EmbeddedBlockId::Shower, Some(w), Some(d), None),
+        "bathtub" => embedded_block_actual_size(EmbeddedBlockId::Bathtub, Some(w), Some(d), None),
+        "sofa_l" => {
+            let inch_scale = (w / 96.0).min(d / 60.0);
+            Ok([96.0 * inch_scale, 60.0 * inch_scale])
+        }
+        "tv_rack" => {
+            embedded_block_actual_size(EmbeddedBlockId::MediaUnit, Some(w), Some(d), None)
+        }
+        "dining_table_4" => {
+            let [tw, td] =
+                embedded_block_actual_size(EmbeddedBlockId::TableRect4, Some(w), Some(d), None)?;
+            let ch_w = (tw * 0.34).clamp(0.38, 0.46);
+            let [_, ch_d] =
+                embedded_block_actual_size(EmbeddedBlockId::DiningChair, Some(ch_w), None, None)?;
+            let ch_off = td * 0.5 + ch_w * 0.28;
+            Ok([tw, 2.0 * (ch_off + ch_d * 0.5).max(td * 0.5)])
+        }
+        "dining_table_6" => {
+            let [tw, td] =
+                embedded_block_actual_size(EmbeddedBlockId::TableRect6, Some(w), Some(d), None)?;
+            let ch_w = (tw * 0.24).clamp(0.38, 0.46);
+            let [_, ch_d] =
+                embedded_block_actual_size(EmbeddedBlockId::DiningChair, Some(ch_w), None, None)?;
+            let ch_off_y = td * 0.5 + ch_w * 0.28;
+            let ch_off_x = tw * 0.5 + ch_w * 0.28;
+            Ok([
+                2.0 * (ch_off_x + ch_d * 0.5).max(tw * 0.5),
+                2.0 * (ch_off_y + ch_d * 0.5).max(td * 0.5),
+            ])
+        }
+        "outdoor_set" => {
+            let tbl_dia = (w.min(d) * 0.82).clamp(0.55, 0.88);
+            let [tw, td] = embedded_block_actual_size(
+                EmbeddedBlockId::TableRound,
+                Some(tbl_dia),
+                Some(tbl_dia),
+                None,
+            )?;
+            let ch_w = (tbl_dia * 0.72).clamp(0.38, 0.45);
+            let [_, ch_d] =
+                embedded_block_actual_size(EmbeddedBlockId::DiningChair, Some(ch_w), None, None)?;
+            let c_off = tbl_dia * 0.5 + ch_w * 0.28;
+            Ok([
+                2.0 * (c_off + ch_d * 0.5).max(tw * 0.5),
+                td.max(ch_w),
+            ])
+        }
+        "wardrobe" | "kitchen_counter" | "sink_vanity" | "lounger" => Ok([w, d]),
+        _ => Ok([w, d]),
+    }
+}
+
+/// Shift `position` according to `anchor` and the exact post-scale rotated footprint `[actual_w, actual_d]`
+/// so corners and wall-backed edges sit 100% flush with zero aspect-ratio gaps.
+pub fn resolve_anchored_center(
+    position: [f64; 2],
+    actual_size: [f64; 2],
+    angle_deg: f64,
+    anchor: Option<&str>,
+) -> Result<[f64; 2], CadxError> {
+    let Some(raw) = anchor.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(position);
+    };
+    let norm: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| match c {
+            '-' | ' ' => '_',
+            other => other,
+        })
+        .collect();
+
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+    let half_wx = 0.5 * (actual_size[0] * cos_a.abs() + actual_size[1] * sin_a.abs());
+    let half_wy = 0.5 * (actual_size[0] * sin_a.abs() + actual_size[1] * cos_a.abs());
+
+    match norm.as_str() {
+        "center" | "centro" => Ok(position),
+        "bottom_left" | "sw" | "south_west" | "inferior_esquerdo" => {
+            Ok([position[0] + half_wx, position[1] + half_wy])
+        }
+        "bottom_right" | "se" | "south_east" | "inferior_direito" => {
+            Ok([position[0] - half_wx, position[1] + half_wy])
+        }
+        "top_left" | "nw" | "north_west" | "superior_esquerdo" => {
+            Ok([position[0] + half_wx, position[1] - half_wy])
+        }
+        "top_right" | "ne" | "north_east" | "superior_direito" => {
+            Ok([position[0] - half_wx, position[1] - half_wy])
+        }
+        "top_center" | "top" | "north" | "norte" => Ok([position[0], position[1] - half_wy]),
+        "bottom_center" | "bottom" | "south" | "sul" => Ok([position[0], position[1] + half_wy]),
+        "left_center" | "left" | "west" | "oeste" => Ok([position[0] + half_wx, position[1]]),
+        "right_center" | "right" | "east" | "leste" => Ok([position[0] - half_wx, position[1]]),
+        "back" | "back_center" | "traseira" => Ok([
+            position[0] + sin_a * actual_size[1] * 0.5,
+            position[1] - cos_a * actual_size[1] * 0.5,
+        ]),
+        _ => Err(CadxError::InvalidOperation(format!(
+            "unsupported furniture anchor '{raw}' (expected: center, bottom_left, bottom_right, top_left, top_right, top_center, bottom_center, left_center, right_center, back)"
+        ))),
+    }
+}
+
 /// Emit architectural furniture or sanitary fixture using real CC0 / Public Domain DXF CAD blocks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_furniture_entities(
@@ -166,6 +362,9 @@ pub(crate) fn emit_furniture_entities(
     kind: &str,
     position: [f64; 2],
     angle_deg: f64,
+    facing_opt: Option<&str>,
+    against_wall_opt: Option<&str>,
+    anchor_opt: Option<&str>,
     width_opt: Option<f64>,
     depth_opt: Option<f64>,
     flip_x: bool,
@@ -188,6 +387,10 @@ pub(crate) fn emit_furniture_entities(
         ));
     }
 
+    let eff_angle = resolve_furniture_angle(angle_deg, facing_opt, against_wall_opt)?;
+    let actual_size = actual_local_footprint(canon, w, d)?;
+    let eff_center = resolve_anchored_center(position, actual_size, eff_angle, anchor_opt)?;
+
     let default_layer = if is_fixture {
         "ARQ-LOUCAS"
     } else {
@@ -199,7 +402,7 @@ pub(crate) fn emit_furniture_entities(
         .unwrap_or(default_layer);
     ensure_layer_styled(doc, layer, 8, 0.11, None, summary)?;
 
-    let xf = LocalXform::new(position, angle_deg, flip_x);
+    let xf = LocalXform::new(eff_center, eff_angle, flip_x);
     let flip_sign = if flip_x { -1.0 } else { 1.0 };
 
     let emit_single = |doc: &mut CadDocument,
@@ -233,49 +436,49 @@ pub(crate) fn emit_furniture_entities(
 
     match canon {
         "sofa_3" => {
-            emit_single(doc, EmbeddedBlockId::Sofa3, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Sofa3, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "sofa_2" => {
-            emit_single(doc, EmbeddedBlockId::Sofa2, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Sofa2, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "armchair" => {
-            emit_single(doc, EmbeddedBlockId::Armchair, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Armchair, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "chair_wood" => {
-            emit_single(doc, EmbeddedBlockId::ChairWood, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::ChairWood, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "coffee_table" => {
-            emit_single(doc, EmbeddedBlockId::CoffeeTable, position, angle_deg, Some(w), Some(d), 0.10, summary)?;
+            emit_single(doc, EmbeddedBlockId::CoffeeTable, eff_center, eff_angle, Some(w), Some(d), 0.10, summary)?;
         }
         "bed_double" => {
-            emit_single(doc, EmbeddedBlockId::BedDouble, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::BedDouble, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "bed_single" => {
-            emit_single(doc, EmbeddedBlockId::BedSingle, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::BedSingle, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "nightstand" => {
-            emit_single(doc, EmbeddedBlockId::Nightstand, position, angle_deg, Some(w), Some(d), 0.10, summary)?;
+            emit_single(doc, EmbeddedBlockId::Nightstand, eff_center, eff_angle, Some(w), Some(d), 0.10, summary)?;
         }
         "desk" => {
-            emit_single(doc, EmbeddedBlockId::Desk, position, angle_deg, Some(w), Some(d), 0.10, summary)?;
+            emit_single(doc, EmbeddedBlockId::Desk, eff_center, eff_angle, Some(w), Some(d), 0.10, summary)?;
         }
         "stove_4" => {
-            emit_single(doc, EmbeddedBlockId::Stove4, position, angle_deg, Some(w), Some(d), 0.10, summary)?;
+            emit_single(doc, EmbeddedBlockId::Stove4, eff_center, eff_angle, Some(w), Some(d), 0.10, summary)?;
         }
         "fridge" => {
-            emit_single(doc, EmbeddedBlockId::Fridge, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Fridge, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "washer" => {
-            emit_single(doc, EmbeddedBlockId::Washer, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Washer, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "toilet" => {
-            emit_single(doc, EmbeddedBlockId::Toilet, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Toilet, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "shower" => {
-            emit_single(doc, EmbeddedBlockId::Shower, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Shower, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "bathtub" => {
-            emit_single(doc, EmbeddedBlockId::Bathtub, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            emit_single(doc, EmbeddedBlockId::Bathtub, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
         }
         "sofa_l" => {
             // Stitch Sofa2 (64x36 in) + SectionalLoungeR (32x60 in) flush along top backrest
@@ -291,7 +494,7 @@ pub(crate) fn emit_furniture_entities(
                 EmbeddedBlockId::Sofa2,
                 EmbeddedEmitOptions {
                     center: xf.pt(-total_w * 0.5 + s2_w * 0.5, top_y - s2_d * 0.5),
-                    angle_deg,
+                    angle_deg: eff_angle,
                     target_width: None,
                     target_depth: None,
                     uniform_scale_override: Some(inch_scale),
@@ -309,7 +512,7 @@ pub(crate) fn emit_furniture_entities(
                 EmbeddedBlockId::SectionalLoungeR,
                 EmbeddedEmitOptions {
                     center: xf.pt(total_w * 0.5 - lr_w * 0.5, 0.0),
-                    angle_deg,
+                    angle_deg: eff_angle,
                     target_width: None,
                     target_depth: None,
                     uniform_scale_override: Some(inch_scale),
@@ -324,12 +527,12 @@ pub(crate) fn emit_furniture_entities(
             )?;
         }
         "tv_rack" => {
-            emit_single(doc, EmbeddedBlockId::MediaUnit, position, angle_deg, Some(w), Some(d), 0.11, summary)?;
+            let [_, md] = emit_single(doc, EmbeddedBlockId::MediaUnit, eff_center, eff_angle, Some(w), Some(d), 0.11, summary)?;
             emit_single(
                 doc,
                 EmbeddedBlockId::Tv55,
-                xf.pt(0.0, d * 0.18),
-                angle_deg,
+                xf.pt(0.0, md * 0.18),
+                eff_angle,
                 Some(w * 0.72),
                 None,
                 0.12,
@@ -340,8 +543,8 @@ pub(crate) fn emit_furniture_entities(
             let [tw, td] = emit_single(
                 doc,
                 EmbeddedBlockId::TableRect4,
-                position,
-                angle_deg,
+                eff_center,
+                eff_angle,
                 Some(w),
                 Some(d),
                 0.11,
@@ -354,7 +557,7 @@ pub(crate) fn emit_furniture_entities(
                     doc,
                     EmbeddedBlockId::DiningChair,
                     xf.pt(cx, ch_off),
-                    angle_deg,
+                    eff_angle,
                     Some(ch_w),
                     None,
                     0.10,
@@ -364,7 +567,7 @@ pub(crate) fn emit_furniture_entities(
                     doc,
                     EmbeddedBlockId::DiningChair,
                     xf.pt(cx, -ch_off),
-                    angle_deg + 180.0,
+                    eff_angle + 180.0,
                     Some(ch_w),
                     None,
                     0.10,
@@ -376,8 +579,8 @@ pub(crate) fn emit_furniture_entities(
             let [tw, td] = emit_single(
                 doc,
                 EmbeddedBlockId::TableRect6,
-                position,
-                angle_deg,
+                eff_center,
+                eff_angle,
                 Some(w),
                 Some(d),
                 0.11,
@@ -390,7 +593,7 @@ pub(crate) fn emit_furniture_entities(
                     doc,
                     EmbeddedBlockId::DiningChair,
                     xf.pt(cx, ch_off_y),
-                    angle_deg,
+                    eff_angle,
                     Some(ch_w),
                     None,
                     0.10,
@@ -400,7 +603,7 @@ pub(crate) fn emit_furniture_entities(
                     doc,
                     EmbeddedBlockId::DiningChair,
                     xf.pt(cx, -ch_off_y),
-                    angle_deg + 180.0,
+                    eff_angle + 180.0,
                     Some(ch_w),
                     None,
                     0.10,
@@ -412,7 +615,7 @@ pub(crate) fn emit_furniture_entities(
                 doc,
                 EmbeddedBlockId::DiningChair,
                 xf.pt(-ch_off_x, 0.0),
-                angle_deg + 90.0 * flip_sign,
+                eff_angle + 90.0 * flip_sign,
                 Some(ch_w),
                 None,
                 0.10,
@@ -422,7 +625,7 @@ pub(crate) fn emit_furniture_entities(
                 doc,
                 EmbeddedBlockId::DiningChair,
                 xf.pt(ch_off_x, 0.0),
-                angle_deg - 90.0 * flip_sign,
+                eff_angle - 90.0 * flip_sign,
                 Some(ch_w),
                 None,
                 0.10,
@@ -434,8 +637,8 @@ pub(crate) fn emit_furniture_entities(
             emit_single(
                 doc,
                 EmbeddedBlockId::TableRound,
-                position,
-                angle_deg,
+                eff_center,
+                eff_angle,
                 Some(tbl_dia),
                 Some(tbl_dia),
                 0.11,
@@ -447,7 +650,7 @@ pub(crate) fn emit_furniture_entities(
                 doc,
                 EmbeddedBlockId::DiningChair,
                 xf.pt(-c_off, 0.0),
-                angle_deg + 90.0 * flip_sign,
+                eff_angle + 90.0 * flip_sign,
                 Some(ch_w),
                 None,
                 0.10,
@@ -457,7 +660,7 @@ pub(crate) fn emit_furniture_entities(
                 doc,
                 EmbeddedBlockId::DiningChair,
                 xf.pt(c_off, 0.0),
-                angle_deg - 90.0 * flip_sign,
+                eff_angle - 90.0 * flip_sign,
                 Some(ch_w),
                 None,
                 0.10,
@@ -471,8 +674,8 @@ pub(crate) fn emit_furniture_entities(
             emit_single(
                 doc,
                 EmbeddedBlockId::KitchenSink,
-                position,
-                angle_deg,
+                eff_center,
+                eff_angle,
                 Some((w * 0.42).clamp(0.65, 0.85)),
                 Some((d * 0.80).clamp(0.42, 0.50)),
                 0.10,
@@ -486,8 +689,8 @@ pub(crate) fn emit_furniture_entities(
             emit_single(
                 doc,
                 EmbeddedBlockId::SinkOval,
-                position,
-                angle_deg,
+                eff_center,
+                eff_angle,
                 Some((w * 0.68).clamp(0.42, 0.56)),
                 Some((d * 0.78).clamp(0.36, 0.44)),
                 0.10,
@@ -560,7 +763,7 @@ pub(crate) fn emit_furniture_entities(
     if let Some(lbl) = label_opt.map(str::trim).filter(|s| !s.is_empty()) {
         let ent = make_mtext_label(
             doc,
-            position,
+            eff_center,
             lbl.to_string(),
             0.09,
             0.0,

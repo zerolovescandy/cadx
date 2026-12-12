@@ -13,8 +13,8 @@ use crate::commands::batch::BatchAction;
 use crate::commands::preview::PreviewFormat;
 use crate::commands::takeoff::TakeoffFormat;
 use crate::commands::{
-    batch, convert, diff, edit, generate, inspect, lint, parcel, pdf_ref, plot, preview, query,
-    split, takeoff, verify,
+    batch, convert, diff, edit, generate, geojson, inspect, lint, parcel, pdf_ref, plot, preview,
+    query, split, takeoff, verify,
 };
 use crate::error::CadxError;
 use crate::mcp;
@@ -65,6 +65,8 @@ pub enum Command {
     Verify(VerifyArgs),
     /// Extract pages, vectors, texts, and semantic CAD layer suggestions from a reference PDF
     PdfRef(PdfRefArgs),
+    /// Export filtered CAD entities to an RFC 7946 GeoJSON FeatureCollection
+    ExportGeojson(ExportGeojsonArgs),
     /// Process multiple .dwg/.dxf files in parallel (inspect with duplicate SHA-256 detection, lint, plot, convert)
     Batch(BatchArgs),
     /// Generate shell autocompletion scripts (bash, zsh, fish, powershell, elvish)
@@ -344,6 +346,12 @@ pub struct RenderArgs {
     /// Visual style: color, monochrome, or architectural (gray walls + terracotta dims)
     #[arg(long)]
     pub style: Option<String>,
+    /// AutoCAD .ctb/.stb plot style table file or preset (acad, monochrome, grayscale, screening)
+    #[arg(long)]
+    pub ctb: Option<String>,
+    /// Plot all non-empty Paper Space layouts into a single multi-page PDF
+    #[arg(long)]
+    pub all_layouts: bool,
     /// Regional typography locale (e.g. pt-BR, en-CA, fr-CA, en-US, es)
     #[arg(long)]
     pub locale: Option<String>,
@@ -374,6 +382,18 @@ pub struct LintArgs {
     /// Include acadrust structural database audit
     #[arg(long)]
     pub audit: bool,
+    /// Automatically fix safe issues (close nearly-closed polylines, remove zero-length and same-layer duplicate lines, purge unused) into --output
+    #[arg(long)]
+    pub fix: bool,
+    /// Output .dwg/.dxf file when --fix is enabled
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Allow overwriting an existing --output file
+    #[arg(long)]
+    pub overwrite: bool,
+    /// Skip purging unused layers and blocks when --fix is enabled
+    #[arg(long)]
+    pub no_purge: bool,
     /// Fail immediately on any recoverable reader warning
     #[arg(long)]
     pub strict: bool,
@@ -471,6 +491,12 @@ pub struct PlotArgs {
     /// Plot style: color, monochrome, or architectural (gray walls + terracotta dims)
     #[arg(long)]
     pub style: Option<String>,
+    /// AutoCAD .ctb/.stb plot style table file or preset (acad, monochrome, grayscale, screening)
+    #[arg(long)]
+    pub ctb: Option<String>,
+    /// Plot all non-empty Paper Space layouts into a single multi-page PDF
+    #[arg(long)]
+    pub all_layouts: bool,
     /// Regional typography locale (e.g. pt-BR, en-CA, fr-CA, en-US, es)
     #[arg(long)]
     pub locale: Option<String>,
@@ -591,6 +617,51 @@ pub struct SplitArgs {
     /// Write binary DXF when saving .dxf
     #[arg(long)]
     pub binary_dxf: bool,
+    /// Fail immediately on any recoverable reader warning
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportGeojsonArgs {
+    /// Input .dwg or .dxf file
+    pub file: PathBuf,
+    /// Output .geojson path (if omitted, FeatureCollection is returned inline in JSON)
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Include inline GeoJSON FeatureCollection even when --output is set
+    #[arg(long)]
+    pub inline: bool,
+    /// Target space: model, paper, all, or layout:<name>
+    #[arg(long, default_value = "model")]
+    pub space: String,
+    /// Filter by layer name (repeatable)
+    #[arg(long = "layer")]
+    pub layers: Vec<String>,
+    /// Filter by entity type (repeatable)
+    #[arg(long = "type")]
+    pub types: Vec<String>,
+    /// Filter INSERT entities by block name (repeatable)
+    #[arg(long = "block")]
+    pub blocks: Vec<String>,
+    /// 2D bounding box filter: min_x,min_y,max_x,max_y
+    #[arg(long)]
+    pub bbox: Option<String>,
+    /// Include invisible entities and entities on OFF/FROZEN layers
+    #[arg(long)]
+    pub include_hidden: bool,
+    /// Do not expand INSERT blocks (emit INSERT insertion points instead)
+    #[arg(long)]
+    pub no_expand_blocks: bool,
+    /// Omit TEXT/MTEXT point features
+    #[arg(long)]
+    pub no_text: bool,
+    /// Curve tessellation segments per full circle/ellipse (default 32)
+    #[arg(long, default_value_t = 32)]
+    pub curve_segments: usize,
+    /// Allow overwriting an existing output file
+    #[arg(long)]
+    pub overwrite: bool,
     /// Fail immediately on any recoverable reader warning
     #[arg(long)]
     pub strict: bool,
@@ -972,6 +1043,7 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 include_hidden: args.include_hidden,
                 monochrome: args.monochrome,
                 style: args.style,
+                ctb: args.ctb,
                 locale: args.locale,
                 strict: args.strict,
             };
@@ -987,6 +1059,10 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 max_samples: args.max_samples,
                 include_audit: args.audit,
                 strict: args.strict,
+                fix: args.fix,
+                output: args.output,
+                overwrite: args.overwrite,
+                fix_purge: !args.no_purge,
             };
             let resp = lint::run(&req)?;
             Ok(Some(serialize_json(&resp, pretty)?))
@@ -1048,6 +1124,8 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 include_hidden: args.include_hidden,
                 monochrome: args.monochrome,
                 style: args.style,
+                ctb: args.ctb,
+                all_layouts: args.all_layouts,
                 locale: args.locale,
                 title: args.title,
                 overwrite: args.overwrite,
@@ -1154,6 +1232,34 @@ pub fn execute(cli: Cli) -> Result<Option<String>, CadxError> {
                 max_texts: args.max_texts,
             };
             let resp = pdf_ref::run(&req)?;
+            Ok(Some(serialize_json(&resp, pretty)?))
+        }
+        Command::ExportGeojson(args) => {
+            let region = args
+                .bbox
+                .as_deref()
+                .map(|raw| parse_bbox(raw, BboxModeArg::Intersects))
+                .transpose()?;
+            let req = geojson::GeoJsonRequest {
+                path: args.file,
+                output: args.output,
+                overwrite: args.overwrite,
+                inline: args.inline,
+                space: SpaceSelector::parse(&args.space)?,
+                filter: EntityFilter {
+                    layers: args.layers,
+                    types: args.types,
+                    blocks: args.blocks,
+                    ..Default::default()
+                },
+                region,
+                include_hidden: args.include_hidden,
+                expand_blocks: !args.no_expand_blocks,
+                include_text: !args.no_text,
+                curve_segments: args.curve_segments,
+                strict: args.strict,
+            };
+            let resp = geojson::run(&req)?;
             Ok(Some(serialize_json(&resp, pretty)?))
         }
         Command::Completions(args) => {

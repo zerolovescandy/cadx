@@ -5,11 +5,13 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::cad::cache::open_cached;
+use crate::cad::ctb::PlotStyleTable;
 use crate::cad::geometry::{EntityFilter, RegionFilter};
 use crate::cad::io::{atomic_write_bytes, ensure_safe_output_path, OpenMode, SpaceSelector};
 use crate::cad::locale::CadLocale;
 use crate::cad::plot::{
-    plot_pdf, MarginsMm, Orientation, PaperSelection, PlotLegendEntry, PlotOptions, PlotStyle,
+    plot_pdf, plot_pdf_all_layouts, MarginsMm, Orientation, PaperSelection, PlotLegendEntry,
+    PlotOptions, PlotPageDigest, PlotStyle,
 };
 use crate::cad::render::{render_png_from_svg, render_svg, RenderOptions};
 use crate::commands::inspect::BoundsDigest;
@@ -49,6 +51,10 @@ pub struct PlotRequest {
     pub monochrome: bool,
     #[serde(default)]
     pub style: Option<String>,
+    #[serde(default)]
+    pub ctb: Option<String>,
+    #[serde(default)]
+    pub all_layouts: bool,
     #[serde(default)]
     pub locale: Option<String>,
     #[serde(default)]
@@ -98,6 +104,9 @@ pub struct PlotResponse {
     pub scale_mm_per_unit: f64,
     pub entities_rendered: usize,
     pub bytes_written: u64,
+    pub pages_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PlotPageDigest>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub legend: Vec<PlotLegendEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,6 +136,7 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
     let doc = &loaded.document;
 
     let eff_style = PlotStyle::parse(req.style.as_deref(), req.monochrome)?;
+    let plot_style_table = req.ctb.as_deref().map(PlotStyleTable::from_spec).transpose()?;
     let eff_locale = req
         .locale
         .as_deref()
@@ -147,9 +157,14 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
         style: eff_style,
         locale: eff_locale,
         title: req.title.clone(),
+        plot_style_table: plot_style_table.clone(),
     };
 
-    let plotted = plot_pdf(doc, &plot_opts)?;
+    let plotted = if req.all_layouts {
+        plot_pdf_all_layouts(doc, &plot_opts)?
+    } else {
+        plot_pdf(doc, &plot_opts)?
+    };
     let bytes_written = atomic_write_bytes(&req.output, &plotted.pdf_bytes, req.overwrite)?;
 
     let (png_output, png_base64) = if req.png_output.is_some() || req.inline_png {
@@ -168,6 +183,7 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
                 monochrome: req.monochrome,
                 style: eff_style,
                 locale: eff_locale,
+                plot_style_table,
             },
         )?;
         let png_bytes = render_png_from_svg(&render_res.svg)?;
@@ -202,6 +218,8 @@ pub fn run(req: &PlotRequest) -> Result<PlotResponse, CadxError> {
         scale_mm_per_unit: plotted.scale_mm_per_unit,
         entities_rendered: plotted.entities_rendered,
         bytes_written,
+        pages_count: plotted.pages_count,
+        pages: plotted.pages,
         legend: plotted.legend,
         bounds: plotted.bounds.as_ref().map(BoundsDigest::from_bounds),
         png_base64,

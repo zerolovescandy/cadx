@@ -265,6 +265,10 @@ fn execute_one(path: &Path, req: &BatchRequest) -> BatchItemResult {
                 max_samples: 10,
                 include_audit: false,
                 strict: req.strict,
+                fix: false,
+                output: None,
+                overwrite: false,
+                fix_purge: true,
             });
             match outcome {
                 Ok(resp) => BatchItemResult {
@@ -310,6 +314,8 @@ fn execute_one(path: &Path, req: &BatchRequest) -> BatchItemResult {
                         include_hidden: false,
                         monochrome: req.monochrome,
                         style: None,
+                        ctb: None,
+                        all_layouts: false,
                         locale: None,
                         title: None,
                         overwrite: req.overwrite,

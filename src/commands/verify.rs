@@ -90,6 +90,10 @@ pub fn run(req: &VerifyRequest) -> Result<VerifyResponse, CadxError> {
         max_samples: 20,
         include_audit: req.include_audit,
         strict: req.strict,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
     })?;
 
     let paper = PaperSelection::parse(&req.paper)?;
@@ -148,6 +152,7 @@ pub fn run(req: &VerifyRequest) -> Result<VerifyResponse, CadxError> {
             style: PlotStyle::Color,
             locale: None,
             title: None,
+            plot_style_table: None,
         },
     )?;
 
@@ -225,6 +230,20 @@ pub fn run(req: &VerifyRequest) -> Result<VerifyResponse, CadxError> {
             format!("{ua_cnt} area annotation(s) disagree (>2%) with CAD geometry.")
         },
         samples: ua_samples,
+    });
+
+    // Gate (c2): no TEXT/MTEXT annotations overlapping furniture/fixture footprints
+    let (tof_cnt, tof_samples) = find_rule("text_overlaps_furniture");
+    checks.push(VerifyCheck {
+        rule: "text_overlaps_furniture",
+        passed: tof_cnt == 0,
+        issues: tof_cnt,
+        message: if tof_cnt == 0 {
+            "No TEXT/MTEXT annotations overlap furniture or fixture footprints.".to_string()
+        } else {
+            format!("{tof_cnt} TEXT/MTEXT annotation(s) overlap furniture or fixture footprints.")
+        },
+        samples: tof_samples,
     });
 
     // Gate (d): sheet margins & framing

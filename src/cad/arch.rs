@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::cad::block_library::{emit_embedded_block, EmbeddedBlockId, EmbeddedEmitOptions};
 use crate::cad::geometry::{
     arc_sweep_radians, entity_plain_text, extract_polygon_from_entity, format_handle,
-    point_in_polygon_2d, sample_bulge_segment,
+    is_entity_plottable, point_in_polygon_2d, sample_bulge_segment,
 };
 use crate::cad::io::SpaceSelector;
 use crate::cad::locale::CadLocale;
@@ -2623,10 +2623,12 @@ pub(crate) fn emit_graphic_legend_box_entities(
     ensure_layer_styled(doc, table_layer, 7, 0.25, None, summary)?;
     ensure_layer_styled(doc, text_layer, 7, 0.15, None, summary)?;
 
-    // Auto-detect which architectural layers exist in Model Space
+    // Auto-detect which plottable architectural layers exist in Model Space
     let has_layer = |kw: &str| -> bool {
-        doc.model_space_entities()
-            .any(|e| e.common().layer.to_ascii_uppercase().contains(kw))
+        doc.model_space_entities().any(|e| {
+            is_entity_plottable(doc, e, None)
+                && e.common().layer.to_ascii_uppercase().contains(kw)
+        })
     };
 
     let ls = locale.strings();
@@ -3056,12 +3058,153 @@ fn clip_scanline_even_odd(
     segs
 }
 
+/// Generate vector line segments for a `Hatch`, honoring explicit `HatchPatternLine`
+/// definitions (angle, base_point, offset, and dash_lengths) when present and falling back
+/// to built-in pattern synthesis (`generate_hatch_pattern_segments`) + `is_double`.
+pub(crate) fn generate_hatch_segments(
+    hatch: &Hatch,
+    rings: &[Vec<[f64; 2]>],
+) -> Vec<([f64; 2], [f64; 2])> {
+    if rings.is_empty() {
+        return Vec::new();
+    }
+
+    if !hatch.pattern.lines.is_empty() {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for r in rings {
+            for p in r {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+            }
+        }
+        if !min_x.is_finite() || !max_x.is_finite() {
+            return Vec::new();
+        }
+
+        const MAX_SEGS: usize = 2000;
+        let mut out = Vec::new();
+        let corners = [
+            [min_x, min_y],
+            [max_x, min_y],
+            [max_x, max_y],
+            [min_x, max_y],
+        ];
+
+        for pline in &hatch.pattern.lines {
+            if out.len() >= MAX_SEGS {
+                break;
+            }
+            if !pline.angle.is_finite() {
+                continue;
+            }
+            let (s, c) = pline.angle.sin_cos();
+            let dir = [c, s];
+            let perp = [-s, c];
+            let base = [pline.base_point.x, pline.base_point.y];
+            let off = [pline.offset.x, pline.offset.y];
+            let dy = off[0] * perp[0] + off[1] * perp[1];
+            if !dy.is_finite() || dy.abs() <= 1e-9 {
+                continue;
+            }
+
+            let mut p_min = f64::INFINITY;
+            let mut p_max = f64::NEG_INFINITY;
+            for corner in corners {
+                let proj = (corner[0] - base[0]) * perp[0] + (corner[1] - base[1]) * perp[1];
+                p_min = p_min.min(proj);
+                p_max = p_max.max(proj);
+            }
+            let k_lo = (p_min / dy).min(p_max / dy).floor() as i64 - 1;
+            let k_hi = (p_min / dy).max(p_max / dy).ceil() as i64 + 1;
+            let total_k = (k_hi - k_lo + 1).max(1);
+            let k_step = (total_k / 300).max(1);
+
+            let cycle_len: f64 = pline.dash_lengths.iter().map(|d| d.abs()).sum();
+            let has_dashes = !pline.dash_lengths.is_empty() && cycle_len > 1e-9;
+
+            let mut k = k_lo;
+            while k <= k_hi && out.len() < MAX_SEGS {
+                let orig = [
+                    base[0] + (k as f64) * off[0],
+                    base[1] + (k as f64) * off[1],
+                ];
+                for (sa, sb) in clip_scanline_even_odd(orig, dir, rings) {
+                    if out.len() >= MAX_SEGS {
+                        break;
+                    }
+                    if !has_dashes {
+                        out.push((sa, sb));
+                        continue;
+                    }
+                    let t_a = (sa[0] - orig[0]) * dir[0] + (sa[1] - orig[1]) * dir[1];
+                    let t_b = (sb[0] - orig[0]) * dir[0] + (sb[1] - orig[1]) * dir[1];
+                    let (t_lo, t_hi) = if t_a <= t_b { (t_a, t_b) } else { (t_b, t_a) };
+                    if t_hi - t_lo <= 1e-9 {
+                        continue;
+                    }
+
+                    let mut cycle_idx = (t_lo / cycle_len).floor() as i64 - 1;
+                    let max_cycle = (t_hi / cycle_len).ceil() as i64 + 1;
+                    let mut guard = 0usize;
+                    while cycle_idx <= max_cycle && out.len() < MAX_SEGS && guard < 1024 {
+                        guard += 1;
+                        let mut cursor = (cycle_idx as f64) * cycle_len;
+                        for &d in &pline.dash_lengths {
+                            if out.len() >= MAX_SEGS {
+                                break;
+                            }
+                            let seg_len = if d == 0.0 {
+                                (cycle_len * 0.02).min(0.05)
+                            } else {
+                                d.abs()
+                            };
+                            let d_end = cursor + d.abs();
+                            if d >= 0.0 {
+                                let draw_end = cursor + seg_len;
+                                let s0 = cursor.max(t_lo);
+                                let s1 = draw_end.min(t_hi);
+                                if s1 > s0 + 1e-9 {
+                                    out.push((
+                                        [orig[0] + s0 * dir[0], orig[1] + s0 * dir[1]],
+                                        [orig[0] + s1 * dir[0], orig[1] + s1 * dir[1]],
+                                    ));
+                                }
+                            }
+                            cursor = d_end;
+                        }
+                        cycle_idx += 1;
+                    }
+                }
+                k += k_step;
+            }
+        }
+
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    generate_hatch_pattern_segments_inner(
+        rings,
+        &hatch.pattern.name,
+        hatch.pattern_scale,
+        hatch.pattern_angle,
+        hatch.is_double,
+    )
+}
+
 /// Generate vector line segments clipped inside `rings` (outer + holes) using Even-Odd parity.
-pub(crate) fn generate_hatch_pattern_segments(
+fn generate_hatch_pattern_segments_inner(
     rings: &[Vec<[f64; 2]>],
     pattern_name: &str,
     scale: f64,
     angle_rad: f64,
+    is_double: bool,
 ) -> Vec<([f64; 2], [f64; 2])> {
     if rings.is_empty() {
         return Vec::new();
@@ -3163,7 +3306,7 @@ pub(crate) fn generate_hatch_pattern_segments(
         return out;
     }
 
-    let is_cross = matches!(pat.as_str(), "NET" | "AR-B816" | "GRID" | "ANSI37");
+    let is_cross = is_double || matches!(pat.as_str(), "NET" | "AR-B816" | "GRID" | "ANSI37");
     let mut angles = vec![angle_rad];
     if is_cross {
         angles.push(angle_rad + PI * 0.5);

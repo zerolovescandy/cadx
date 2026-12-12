@@ -3,6 +3,7 @@ pub mod convert;
 pub mod diff;
 pub mod edit;
 pub mod generate;
+pub mod geojson;
 pub mod inspect;
 pub mod lint;
 pub mod parcel;

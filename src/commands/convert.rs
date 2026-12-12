@@ -2,11 +2,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cad::geojson::{export_geojson, GeoJsonOptions};
 use crate::cad::io::{
-    ensure_safe_output_path, open_document, parse_version, save_document, version_label,
-    OpenMode, SaveOptions,
+    atomic_write_bytes, ensure_safe_output_path, open_document, parse_version, save_document,
+    version_label, OpenMode, SaveOptions,
 };
 use crate::error::CadxError;
+use crate::output::serialize_json;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConvertRequest {
@@ -64,6 +66,29 @@ pub fn run(req: &ConvertRequest) -> Result<ConvertResponse, CadxError> {
             "Source read produced {} diagnostic(s) and skipped {} record(s).",
             loaded.diagnostics.total_diagnostics, loaded.diagnostics.skipped_records
         ));
+    }
+
+    let out_ext = req
+        .output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if out_ext.as_deref() == Some("geojson") {
+        let exported = export_geojson(&loaded.document, &GeoJsonOptions::default())?;
+        let json_text = serialize_json(&exported.feature_collection, false)?;
+        let bytes_written = atomic_write_bytes(&req.output, json_text.as_bytes(), req.overwrite)?;
+        return Ok(ConvertResponse {
+            ok: true,
+            input: req.input.display().to_string(),
+            output: req.output.display().to_string(),
+            source_format: loaded.format.as_str(),
+            target_format: "geojson",
+            source_version,
+            target_version: "RFC7946".to_string(),
+            entities: exported.feature_count,
+            bytes_written,
+            warnings,
+        });
     }
 
     let save_opts = SaveOptions {

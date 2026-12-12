@@ -4,6 +4,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::cad::cache::open_cached;
+use crate::cad::ctb::PlotStyleTable;
 use crate::cad::geometry::{EntityFilter, RegionFilter};
 use crate::cad::io::{atomic_write_bytes, ensure_safe_output_path, OpenMode, SpaceSelector};
 use crate::cad::locale::CadLocale;
@@ -62,6 +63,8 @@ pub struct PreviewRequest {
     pub monochrome: bool,
     #[serde(default)]
     pub style: Option<String>,
+    #[serde(default)]
+    pub ctb: Option<String>,
     #[serde(default)]
     pub locale: Option<String>,
     #[serde(default)]
@@ -131,6 +134,7 @@ pub fn run(req: &PreviewRequest) -> Result<PreviewResponse, CadxError> {
     let doc = &loaded.document;
 
     let eff_style = PlotStyle::parse(req.style.as_deref(), req.monochrome)?;
+    let plot_style_table = req.ctb.as_deref().map(PlotStyleTable::from_spec).transpose()?;
     let eff_locale = req
         .locale
         .as_deref()
@@ -148,6 +152,7 @@ pub fn run(req: &PreviewRequest) -> Result<PreviewResponse, CadxError> {
         monochrome: req.monochrome,
         style: eff_style,
         locale: eff_locale,
+        plot_style_table,
     };
 
     let result = render_svg(doc, &opts)?;

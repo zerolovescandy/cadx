@@ -1,13 +1,14 @@
 use std::collections::HashSet;
 use std::f64::consts::PI;
 
-use acadrust::entities::{BoundaryEdge, Insert, Spline};
+use acadrust::entities::{BoundaryEdge, Insert, Spline, Viewport, Wipeout, WipeoutClipType};
 use acadrust::tables::BlockRecord;
 use acadrust::types::{BoundingBox3D, Color, Handle, LineWeight, Transparency, Vector3};
 use acadrust::{CadDocument, EntityType};
 use serde::{Deserialize, Serialize};
 
-use crate::cad::text::strip_mtext_formatting;
+use crate::cad::io::{collect_space_entities, SpaceSelector};
+use crate::cad::text::{expand_cad_control_codes, strip_mtext_formatting};
 use crate::cad::units::convert_length;
 use crate::error::CadxError;
 use crate::output::{round4, round_pt2, round_pt3};
@@ -299,6 +300,168 @@ pub fn is_entity_visible(
     } else {
         true
     }
+}
+
+/// Return `true` if a layer name is conventionally non-plottable (helper / area-calculation / DEFPOINTS).
+pub fn is_non_plottable_layer_name(name: &str) -> bool {
+    let u = name.trim().to_ascii_uppercase();
+    if u.is_empty() {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "DEFPOINTS",
+        "NOPLOT",
+        "NO-PLOT",
+        "NO_PLOT",
+        "NAO-PLOTAR",
+        "NAO_PLOTAR",
+        "NPLOT",
+        "ARQ-AREA",
+        "ARQ_AREA",
+        "ARQ-AREAS",
+        "ARQ_AREAS",
+        "CALC-AREA",
+        "CALC_AREA",
+        "CALCULO-AREA",
+        "CALCULO_AREA",
+        "AUX-AREA",
+        "AUX_AREA",
+        "AREA-CALC",
+        "AREA_CALC",
+        "AREA-AUX",
+        "AREA_AUX",
+        "AREAS-CALC",
+        "POLIGONO-AREA",
+        "POLIGONOS-AREA",
+    ];
+    if EXACT.contains(&u.as_str()) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "NOPLOT",
+        "NO-PLOT",
+        "NO_PLOT",
+        "NAO-PLOT",
+        "NAO_PLOT",
+        "CALC-AREA",
+        "CALC_AREA",
+        "AUX-AREA",
+        "AUX_AREA",
+        "ARQ-AREA",
+        "ARQ_AREA",
+    ];
+    PREFIXES.iter().any(|p| u.starts_with(p))
+}
+
+/// Determine whether an entity should be rendered in PDF plots and previews.
+/// Returns `false` for invisible/off/frozen entities, layers with `is_plottable == false`,
+/// and helper/area-calculation layer names (`DEFPOINTS`, `NOPLOT`, `ARQ-AREA`, etc.).
+pub fn is_entity_plottable(
+    doc: &CadDocument,
+    entity: &EntityType,
+    inherited_layer: Option<&str>,
+) -> bool {
+    if !is_entity_visible(doc, entity, inherited_layer) {
+        return false;
+    }
+    let layer_name = effective_entity_layer(entity, inherited_layer);
+    if is_non_plottable_layer_name(layer_name) {
+        return false;
+    }
+    if let Some(layer) = doc.layers.get(layer_name) {
+        if !layer.is_plottable {
+            return false;
+        }
+    }
+    true
+}
+
+/// Return `true` if a layer holds architectural furniture or sanitary fixtures.
+pub fn is_furniture_or_fixture_layer(layer: &str) -> bool {
+    let u = layer.trim().to_ascii_uppercase();
+    [
+        "MOBILIARIO",
+        "MOBILIA",
+        "LOUCA",
+        "FURNITURE",
+        "FIXTURE",
+        "EQUIPAMENTO",
+        "SANITARIO",
+        "ARMARIO",
+        "MARCENARIA",
+    ]
+    .iter()
+    .any(|kw| u.contains(kw))
+}
+
+/// Collect clustered 2D bounding boxes of visible furniture/fixture entities in the given space.
+/// Nearby/overlapping sub-entities (e.g. lines/arcs forming one sofa or bed) are merged into
+/// a single solid footprint AABB per piece of furniture.
+pub fn collect_furniture_footprints(doc: &CadDocument, space: &SpaceSelector) -> Vec<Bounds3D> {
+    let Ok(entities) = collect_space_entities(doc, space) else {
+        return Vec::new();
+    };
+    let mut boxes: Vec<Bounds3D> = Vec::new();
+    for ent in entities {
+        if !is_entity_visible(doc, ent, None) {
+            continue;
+        }
+        if matches!(ent, EntityType::Text(_) | EntityType::MText(_)) {
+            continue;
+        }
+        let layer = effective_entity_layer(ent, None);
+        if !is_furniture_or_fixture_layer(layer) {
+            continue;
+        }
+        if let Some(b) = entity_bounds(doc, ent) {
+            if b.min[0].is_finite()
+                && b.max[0].is_finite()
+                && b.min[1].is_finite()
+                && b.max[1].is_finite()
+            {
+                boxes.push(b);
+            }
+        }
+    }
+
+    // Iteratively merge touching or overlapping 2D AABBs within a small tolerance (0.05 units).
+    let tol = 0.05;
+    loop {
+        let mut merged = false;
+        let mut i = 0;
+        while i < boxes.len() {
+            let mut j = i + 1;
+            while j < boxes.len() {
+                let a = boxes[i];
+                let b = boxes[j];
+                let overlap_x = a.min[0] <= b.max[0] + tol && b.min[0] <= a.max[0] + tol;
+                let overlap_y = a.min[1] <= b.max[1] + tol && b.min[1] <= a.max[1] + tol;
+                if overlap_x && overlap_y {
+                    boxes[i] = Bounds3D {
+                        min: [
+                            a.min[0].min(b.min[0]),
+                            a.min[1].min(b.min[1]),
+                            a.min[2].min(b.min[2]),
+                        ],
+                        max: [
+                            a.max[0].max(b.max[0]),
+                            a.max[1].max(b.max[1]),
+                            a.max[2].max(b.max[2]),
+                        ],
+                    };
+                    boxes.swap_remove(j);
+                    merged = true;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        if !merged {
+            break;
+        }
+    }
+    boxes
 }
 
 /// Compute AutoCAD automatic unit conversion factor when a `BlockRecord` specifies `units != 0`
@@ -675,9 +838,9 @@ pub fn insert_instance_offsets(ins: &Insert) -> Vec<Vector3> {
 /// Extract clean human-readable text for text-bearing entities (stripping MTEXT codes).
 pub fn entity_plain_text(entity: &EntityType) -> Option<String> {
     match entity {
-        EntityType::Text(t) => Some(t.value.clone()),
+        EntityType::Text(t) => Some(expand_cad_control_codes(&t.value)),
         EntityType::MText(m) => Some(strip_mtext_formatting(&m.value)),
-        EntityType::AttributeDefinition(a) => Some(a.default_value.clone()),
+        EntityType::AttributeDefinition(a) => Some(expand_cad_control_codes(&a.default_value)),
         EntityType::AttributeEntity(a) => Some(strip_mtext_formatting(&a.value)),
         EntityType::Dimension(dim) => {
             let base = dim.base();
@@ -893,6 +1056,195 @@ fn segment_signed_bulge_area(p1: [f64; 2], p2: [f64; 2], bulge: f64) -> f64 {
     } else {
         -area
     }
+}
+
+/// Return `true` if a Paper Space `VIEWPORT` is active and drawable (not root id=1, not off, positive size).
+pub fn viewport_is_active(v: &Viewport) -> bool {
+    v.id != 1
+        && !v.status.is_off
+        && !v.off_screen
+        && v.width > 0.0
+        && v.height > 0.0
+        && v.view_height > 0.0
+}
+
+/// Collect the lowercase names of layers frozen specifically inside `v`.
+pub fn viewport_frozen_layer_names(doc: &CadDocument, v: &Viewport) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if v.frozen_layers.is_empty() {
+        return out;
+    }
+    let handle_set: HashSet<Handle> = v.frozen_layers.iter().copied().collect();
+    for layer in doc.layers.iter() {
+        if handle_set.contains(&layer.handle) {
+            out.insert(layer.name.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+/// Check whether `entity` (or its inherited block layer) is frozen in the active viewport.
+pub fn is_layer_frozen_in_viewport(
+    entity: &EntityType,
+    parent_layer: Option<&str>,
+    vp_frozen: Option<&HashSet<String>>,
+) -> bool {
+    let Some(frozen) = vp_frozen else {
+        return false;
+    };
+    if frozen.is_empty() {
+        return false;
+    }
+    let eff = effective_entity_layer(entity, parent_layer).to_ascii_lowercase();
+    frozen.contains(&eff)
+}
+
+/// Extract a non-rectangular clip polygon in Paper Space from `v.clip_boundary_handle` if enabled.
+pub fn extract_viewport_clip_polygon(doc: &CadDocument, v: &Viewport) -> Option<Vec<[f64; 2]>> {
+    if !v.status.non_rectangular_clipping || v.clip_boundary_handle.is_null() {
+        return None;
+    }
+    let clip_ent = doc.get_entity(v.clip_boundary_handle)?;
+    if let Some(ring) = extract_polygon_from_entity(clip_ent) {
+        return Some(ring);
+    }
+    match clip_ent {
+        EntityType::LwPolyline(poly) if poly.vertices.len() >= 3 => {
+            let n = poly.vertices.len();
+            let mut pts = Vec::new();
+            for i in 0..n {
+                let v1 = &poly.vertices[i];
+                let v2 = &poly.vertices[(i + 1) % n];
+                let seg = sample_bulge_segment(
+                    [v1.location.x, v1.location.y],
+                    [v2.location.x, v2.location.y],
+                    v1.bulge,
+                    8,
+                );
+                pts.extend(seg.into_iter().take(if v1.bulge.abs() > 1e-12 { 8 } else { 1 }));
+            }
+            if pts.len() >= 3 {
+                Some(pts)
+            } else {
+                None
+            }
+        }
+        EntityType::Polyline2D(poly) if poly.vertices.len() >= 3 => {
+            let n = poly.vertices.len();
+            let mut pts = Vec::new();
+            for i in 0..n {
+                let v1 = &poly.vertices[i];
+                let v2 = &poly.vertices[(i + 1) % n];
+                let seg = sample_bulge_segment(
+                    [v1.location.x, v1.location.y],
+                    [v2.location.x, v2.location.y],
+                    v1.bulge,
+                    8,
+                );
+                pts.extend(seg.into_iter().take(if v1.bulge.abs() > 1e-12 { 8 } else { 1 }));
+            }
+            if pts.len() >= 3 {
+                Some(pts)
+            } else {
+                None
+            }
+        }
+        EntityType::Circle(c) if c.radius > 1e-9 => Some(
+            (0..64)
+                .map(|i| {
+                    let a = 2.0 * PI * (i as f64) / 64.0;
+                    [c.center.x + c.radius * a.cos(), c.center.y + c.radius * a.sin()]
+                })
+                .collect(),
+        ),
+        EntityType::Ellipse(e) => {
+            let maj = [e.major_axis.x, e.major_axis.y];
+            let maj_len = (maj[0] * maj[0] + maj[1] * maj[1]).sqrt();
+            if maj_len <= 1e-9 {
+                return None;
+            }
+            let min_len = maj_len * e.minor_axis_ratio.abs();
+            let ux = maj[0] / maj_len;
+            let uy = maj[1] / maj_len;
+            let vx = -uy;
+            let vy = ux;
+            Some(
+                (0..64)
+                    .map(|i| {
+                        let a = 2.0 * PI * (i as f64) / 64.0;
+                        let ca = maj_len * a.cos();
+                        let sa = min_len * a.sin();
+                        [e.center.x + ca * ux + sa * vx, e.center.y + ca * uy + sa * vy]
+                    })
+                    .collect(),
+            )
+        }
+        EntityType::Spline(s) => {
+            let pts: Vec<[f64; 2]> = sample_spline_points(s, 12)
+                .into_iter()
+                .map(|p| [p.x, p.y])
+                .collect();
+            if pts.len() >= 3 {
+                Some(pts)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Compute `[a, b, c, d, tx, ty]` 2D affine mapping Model Space -> Paper Space for `v` (including `twist_angle`).
+pub fn viewport_model_to_paper_transform(v: &Viewport) -> [f64; 6] {
+    let s = v.height / v.view_height;
+    let (sin_t, cos_t) = v.twist_angle.sin_cos();
+    let a = s * cos_t;
+    let b = s * sin_t;
+    let c = -s * sin_t;
+    let d = s * cos_t;
+    let vt_x = v.view_target.x;
+    let vt_y = v.view_target.y;
+    let vc_x = v.view_center.x;
+    let vc_y = v.view_center.y;
+    let tx = v.center.x - s * (cos_t * vt_x - sin_t * vt_y + vc_x);
+    let ty = v.center.y - s * (sin_t * vt_x + cos_t * vt_y + vc_y);
+    [a, b, c, d, tx, ty]
+}
+
+/// Extract the 2D masking polygon in world coordinates for an AutoCAD `WIPEOUT` entity.
+pub fn wipeout_world_polygon_2d(w: &Wipeout) -> Vec<[f64; 2]> {
+    let map_img_pt = |px: f64, py: f64| -> [f64; 2] {
+        let p = w.insertion_point
+            + w.u_vector * (px + w.size.x * 0.5)
+            + w.v_vector * (w.size.y * 0.5 - py);
+        [p.x, p.y]
+    };
+
+    if w.clip_type == WipeoutClipType::Rectangular && w.clip_boundary_vertices.len() == 2 {
+        let c0 = w.clip_boundary_vertices[0];
+        let c1 = w.clip_boundary_vertices[1];
+        return vec![
+            map_img_pt(c0.x, c0.y),
+            map_img_pt(c1.x, c0.y),
+            map_img_pt(c1.x, c1.y),
+            map_img_pt(c0.x, c1.y),
+        ];
+    }
+
+    if w.clip_boundary_vertices.len() >= 3 {
+        return w
+            .world_boundary_vertices()
+            .into_iter()
+            .map(|p| [p.x, p.y])
+            .collect();
+    }
+
+    vec![
+        map_img_pt(-0.5 * w.size.x, -0.5 * w.size.y),
+        map_img_pt(0.5 * w.size.x, -0.5 * w.size.y),
+        map_img_pt(0.5 * w.size.x, 0.5 * w.size.y),
+        map_img_pt(-0.5 * w.size.x, 0.5 * w.size.y),
+    ]
 }
 
 /// Sample points along a bulge arc segment in 2D (including start and end).
@@ -1314,6 +1666,16 @@ fn entity_bounds_inner(
                 }
             }
             overall
+        }
+        EntityType::Wipeout(w) => {
+            let pts = wipeout_world_polygon_2d(w);
+            let mut it = pts.into_iter();
+            let first = it.next()?;
+            let mut b = Bounds3D::from_point([first[0], first[1], w.insertion_point.z]);
+            for p in it {
+                b.expand_point([p[0], p[1], w.insertion_point.z]);
+            }
+            Some(b)
         }
         _ => {
             let bb = entity.as_entity().bounding_box();
@@ -1848,5 +2210,28 @@ mod tests {
         line.common_mut().layer = "0".to_string();
         assert!(is_entity_visible(&doc, &line, None));
         assert!(!is_entity_visible(&doc, &line, Some("AUX")));
+
+        assert!(is_non_plottable_layer_name("DEFPOINTS"));
+        assert!(is_non_plottable_layer_name("ARQ-AREA"));
+        assert!(is_non_plottable_layer_name("CALC-AREA"));
+        assert!(!is_non_plottable_layer_name("ARQ-PISO"));
+        assert!(!is_non_plottable_layer_name("TEXTO_AREAS"));
+
+        let mut arq_area = Layer::new("ARQ-AREA");
+        arq_area.handle = doc.allocate_handle();
+        doc.layers.add(arq_area).unwrap();
+        let mut area_line = EntityType::Line(Line::from_coords(0.0, 0.0, 0.0, 2.0, 0.0, 0.0));
+        area_line.common_mut().layer = "ARQ-AREA".to_string();
+        assert!(is_entity_visible(&doc, &area_line, None));
+        assert!(!is_entity_plottable(&doc, &area_line, None));
+
+        let mut noplot = Layer::new("CUSTOM-HELPER");
+        noplot.handle = doc.allocate_handle();
+        noplot.is_plottable = false;
+        doc.layers.add(noplot).unwrap();
+        let mut np_line = EntityType::Line(Line::from_coords(0.0, 0.0, 0.0, 2.0, 0.0, 0.0));
+        np_line.common_mut().layer = "CUSTOM-HELPER".to_string();
+        assert!(is_entity_visible(&doc, &np_line, None));
+        assert!(!is_entity_plottable(&doc, &np_line, None));
     }
 }

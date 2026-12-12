@@ -7,16 +7,19 @@ use acadrust::entities::{AttachmentPoint, Dimension, Hatch};
 use acadrust::types::{Color, Vector3};
 use acadrust::{CadDocument, EntityType};
 
+use crate::cad::ctb::{parse_hex_rgb, PlotStyleTable};
 use crate::cad::geometry::{
     arc_sweep_radians, block_unit_scale, effective_entity_layer, effective_line_weight_mm,
-    effective_linetype, effective_opacity, entity_bounds, insert_instance_offsets,
-    is_entity_visible, matches_filter, sample_bulge_segment, sample_spline_points, Bounds3D,
-    EntityFilter, RegionFilter,
+    effective_linetype, effective_opacity, entity_bounds, extract_viewport_clip_polygon,
+    insert_instance_offsets, is_entity_plottable, is_layer_frozen_in_viewport, matches_filter,
+    sample_bulge_segment, sample_spline_points, viewport_frozen_layer_names, viewport_is_active,
+    viewport_model_to_paper_transform, wipeout_world_polygon_2d, Bounds3D, EntityFilter,
+    RegionFilter,
 };
 use crate::cad::io::{collect_space_entities, SpaceSelector};
 use crate::cad::locale::CadLocale;
 use crate::cad::plot::PlotStyle;
-use crate::cad::text::{parse_mtext_styled_lines, strip_mtext_formatting};
+use crate::cad::text::{expand_cad_control_codes, parse_mtext_styled_lines, strip_mtext_formatting};
 use crate::cad::units::unit_from_code;
 use crate::error::CadxError;
 use crate::output::round4;
@@ -37,6 +40,7 @@ pub struct RenderOptions {
     pub monochrome: bool,
     pub style: PlotStyle,
     pub locale: Option<CadLocale>,
+    pub plot_style_table: Option<PlotStyleTable>,
 }
 
 impl RenderOptions {
@@ -66,6 +70,7 @@ impl Default for RenderOptions {
             monochrome: false,
             style: PlotStyle::Color,
             locale: None,
+            plot_style_table: None,
         }
     }
 }
@@ -392,7 +397,7 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
     let mut view_bounds: Option<Bounds3D> = None;
 
     for ent in space_entities {
-        if !opts.include_hidden && !is_entity_visible(doc, ent, None) {
+        if !opts.include_hidden && !is_entity_plottable(doc, ent, None) {
             continue;
         }
         if !matches_filter(doc, ent, &opts.filter) {
@@ -520,6 +525,7 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
     writeln!(svg, r#"  <g id="cadx-geometry" stroke-linecap="round" stroke-linejoin="round">"#).ok();
 
     let eff_style = opts.effective_style();
+    let bg_rgb = parse_hex_rgb(&opts.background);
     let decimal_sep = opts
         .locale
         .map(|l| l.decimal_sep())
@@ -537,8 +543,11 @@ pub fn render_svg(doc: &CadDocument, opts: &RenderOptions) -> Result<RenderResul
             None,
             None,
             &opts.background,
+            bg_rgb,
             light_bg,
             eff_style,
+            opts.plot_style_table.as_ref(),
+            None,
             decimal_sep,
             opts.show_labels,
             opts.include_hidden,
@@ -568,8 +577,11 @@ fn render_entity(
     parent_layer: Option<&str>,
     parent_color: Option<&str>,
     bg_color: &str,
+    bg_rgb: [u8; 3],
     light_bg: bool,
     eff_style: PlotStyle,
+    plot_style_table: Option<&PlotStyleTable>,
+    vp_frozen: Option<&HashSet<String>>,
     decimal_sep: char,
     show_labels: bool,
     include_hidden: bool,
@@ -578,11 +590,23 @@ fn render_entity(
     visited: &mut HashSet<String>,
     svg: &mut String,
 ) -> usize {
-    if !include_hidden && !is_entity_visible(doc, entity, parent_layer) {
+    if !include_hidden
+        && (!is_entity_plottable(doc, entity, parent_layer)
+            || is_layer_frozen_in_viewport(entity, parent_layer, vp_frozen))
+    {
         return 0;
     }
-    let stroke = resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg, eff_style);
-    let sw = (effective_line_weight_mm(doc, entity, parent_layer).max(0.09) * 4.5).clamp(0.45, 4.5);
+    let base_lw_mm = effective_line_weight_mm(doc, entity, parent_layer).max(0.09);
+    let (stroke, sw) = if let Some(tbl) = plot_style_table {
+        let fallback = if light_bg { [17, 22, 29] } else { [230, 237, 243] };
+        let pen = tbl.resolve_entity(doc, entity, parent_layer, fallback, base_lw_mm, bg_rgb);
+        (pen.hex, (pen.width_mm * 4.5).clamp(0.45, 4.5))
+    } else {
+        (
+            resolve_entity_hex_color(doc, entity, parent_layer, parent_color, light_bg, eff_style),
+            (base_lw_mm * 4.5).clamp(0.45, 4.5),
+        )
+    };
     let opacity = effective_opacity(doc, entity, parent_layer);
     let dash = match effective_linetype(doc, entity, parent_layer)
         .to_ascii_uppercase()
@@ -799,6 +823,7 @@ fn render_entity(
             let eff_scale = xform.scale_factor() * vp.scale;
             let font_px = (t.height * eff_scale).clamp(4.0, 48.0);
             let rot = -t.rotation.to_degrees();
+            let text_val = expand_cad_control_codes(&t.value);
             writeln!(
                 svg,
                 r#"    <text x="{:.2}" y="{:.2}" fill="{stroke}" font-family="sans-serif" font-size="{font_px:.1}" transform="rotate({rot:.2} {:.2} {:.2})">{}</text>"#,
@@ -806,7 +831,7 @@ fn render_entity(
                 p[1],
                 p[0],
                 p[1],
-                escape_xml(&t.value)
+                escape_xml(&text_val)
             )
             .ok();
             1
@@ -978,8 +1003,11 @@ fn render_entity(
                         Some(ins_layer),
                         Some(&stroke),
                         bg_color,
+                        bg_rgb,
                         light_bg,
                         eff_style,
+                        plot_style_table,
+                        vp_frozen,
                         decimal_sep,
                         show_labels,
                         include_hidden,
@@ -1010,49 +1038,102 @@ fn render_entity(
             }
             count.max(1)
         }
-        EntityType::Viewport(v) => {
-            if v.id == 1
-                || v.width <= 0.0
-                || v.height <= 0.0
-                || v.view_height <= 0.0
-                || depth >= MAX_RENDER_BLOCK_DEPTH
-            {
+        EntityType::Wipeout(w) => {
+            let poly = wipeout_world_polygon_2d(w);
+            if poly.len() < 3 {
                 return 0;
             }
-            let p_bl = vp.map(xform.apply(v.center.x - 0.5 * v.width, v.center.y - 0.5 * v.height));
-            let p_tr = vp.map(xform.apply(v.center.x + 0.5 * v.width, v.center.y + 0.5 * v.height));
-            let rx = p_bl[0].min(p_tr[0]);
-            let ry = p_bl[1].min(p_tr[1]);
-            let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
-            let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
+            let pts_str = poly
+                .iter()
+                .map(|p| {
+                    let sp = vp.map(xform.apply(p[0], p[1]));
+                    format!("{:.2},{:.2}", sp[0], sp[1])
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(
+                svg,
+                r#"    <polygon points="{pts_str}" fill="{}" stroke="none"/>"#,
+                escape_xml(bg_color)
+            )
+            .ok();
+            1
+        }
+        EntityType::Viewport(v) => {
+            if !viewport_is_active(v) || depth >= MAX_RENDER_BLOCK_DEPTH {
+                return 0;
+            }
+            let clip_poly = extract_viewport_clip_polygon(doc, v);
             let vp_layer = effective_entity_layer(entity, parent_layer).to_ascii_uppercase();
-            if !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS" {
+            let draw_border = !vp_layer.contains("VIEWPORT") && vp_layer != "DEFPOINTS";
+
+            *clip_seq += 1;
+            let clip_id = *clip_seq;
+
+            if let Some(ref poly) = clip_poly {
+                let pts_str = poly
+                    .iter()
+                    .map(|p| {
+                        let sp = vp.map(xform.apply(p[0], p[1]));
+                        format!("{:.2},{:.2}", sp[0], sp[1])
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if draw_border {
+                    writeln!(
+                        svg,
+                        r#"    <polygon points="{pts_str}" fill="none" stroke="{stroke}" {style_attr}/>"#
+                    )
+                    .ok();
+                }
                 writeln!(
                     svg,
-                    r#"    <rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}" fill="none" stroke="{stroke}" {style_attr}/>"#
+                    r#"    <clipPath id="vp-clip-{clip_id}"><polygon points="{pts_str}"/></clipPath>"#
+                )
+                .ok();
+            } else {
+                let p_bl = vp.map(xform.apply(v.center.x - 0.5 * v.width, v.center.y - 0.5 * v.height));
+                let p_tr = vp.map(xform.apply(v.center.x + 0.5 * v.width, v.center.y + 0.5 * v.height));
+                let rx = p_bl[0].min(p_tr[0]);
+                let ry = p_bl[1].min(p_tr[1]);
+                let rw = (p_tr[0] - p_bl[0]).abs().max(1.0);
+                let rh = (p_tr[1] - p_bl[1]).abs().max(1.0);
+                if draw_border {
+                    writeln!(
+                        svg,
+                        r#"    <rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}" fill="none" stroke="{stroke}" {style_attr}/>"#
+                    )
+                    .ok();
+                }
+                writeln!(
+                    svg,
+                    r#"    <clipPath id="vp-clip-{clip_id}"><rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}"/></clipPath>"#
                 )
                 .ok();
             }
 
-            let s = v.height / v.view_height;
-            let mcx = v.view_target.x + v.view_center.x;
-            let mcy = v.view_target.y + v.view_center.y;
+            let [m_a, m_b, m_c, m_d, m_tx, m_ty] = viewport_model_to_paper_transform(v);
             let local = Mat2D {
-                a: s,
-                b: 0.0,
-                c: 0.0,
-                d: s,
-                tx: v.center.x - mcx * s,
-                ty: v.center.y - mcy * s,
+                a: m_a,
+                b: m_b,
+                c: m_c,
+                d: m_d,
+                tx: m_tx,
+                ty: m_ty,
             };
             let combined = xform.then(&local);
-            *clip_seq += 1;
-            let clip_id = *clip_seq;
-            writeln!(
-                svg,
-                r#"    <clipPath id="vp-clip-{clip_id}"><rect x="{rx:.2}" y="{ry:.2}" width="{rw:.2}" height="{rh:.2}"/></clipPath>"#
-            )
-            .ok();
+
+            let local_frozen = viewport_frozen_layer_names(doc, v);
+            let merged_frozen: HashSet<String> = match vp_frozen {
+                Some(outer) => outer.union(&local_frozen).cloned().collect(),
+                None => local_frozen,
+            };
+            let next_frozen = if merged_frozen.is_empty() {
+                None
+            } else {
+                Some(&merged_frozen)
+            };
+
             writeln!(svg, r#"    <g clip-path="url(#vp-clip-{clip_id})">"#).ok();
             let mut count = 0usize;
             for model_ent in doc.model_space_entities() {
@@ -1064,8 +1145,11 @@ fn render_entity(
                     None,
                     None,
                     bg_color,
+                    bg_rgb,
                     light_bg,
                     eff_style,
+                    plot_style_table,
+                    next_frozen,
                     decimal_sep,
                     show_labels,
                     include_hidden,
@@ -1220,12 +1304,7 @@ fn render_hatch_svg(
         return;
     }
 
-    let segs = crate::cad::arch::generate_hatch_pattern_segments(
-        &rings,
-        &hatch.pattern.name,
-        hatch.pattern_scale,
-        hatch.pattern_angle,
-    );
+    let segs = crate::cad::arch::generate_hatch_segments(hatch, &rings);
     if segs.is_empty() {
         return;
     }

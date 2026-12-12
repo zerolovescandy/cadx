@@ -16,8 +16,8 @@ use cadx::commands::batch::BatchAction;
 use cadx::commands::preview::PreviewFormat;
 use cadx::commands::takeoff::TakeoffFormat;
 use cadx::commands::{
-    batch, convert, diff, edit, generate, inspect, lint, parcel, pdf_ref, plot, preview, query,
-    split, takeoff, verify,
+    batch, convert, diff, edit, generate, geojson, inspect, lint, parcel, pdf_ref, plot, preview,
+    query, split, takeoff, verify,
 };
 use cadx::error::CadxError;
 use cadx::mcp::serve_io;
@@ -33,6 +33,7 @@ fn sample_plan_ops() -> Vec<CadOp> {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         CadOp::CreateLayer {
             name: "DOORS".to_string(),
@@ -43,6 +44,7 @@ fn sample_plan_ops() -> Vec<CadOp> {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         CadOp::CreateLayer {
             name: "TEXT".to_string(),
@@ -53,6 +55,7 @@ fn sample_plan_ops() -> Vec<CadOp> {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         CadOp::CreateBlock {
             name: "DOOR_90".to_string(),
@@ -473,6 +476,7 @@ fn advanced_ops_hatch_dimension_attrib_array_explode_purge_diff_convert_preview(
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateBlock {
                 name: "UNUSED_BLOCK".to_string(),
@@ -757,6 +761,7 @@ fn advanced_ops_hatch_dimension_attrib_array_explode_purge_diff_convert_preview(
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
         locale: None,
         strict: false,
     })
@@ -797,6 +802,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "AUX_OFF".to_string(),
@@ -807,6 +813,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
                 frozen: false,
                 locked: false,
                 off: true,
+                plottable: None,
             },
             CadOp::CreateBlock {
                 name: "OLD_BLK".to_string(),
@@ -1126,6 +1133,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
         locale: None,
         strict: false,
     })
@@ -1152,6 +1160,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         include_hidden: true,
         monochrome: false,
         style: None,
+        ctb: None,
         locale: None,
         strict: false,
     })
@@ -1167,6 +1176,10 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         max_samples: 20,
         include_audit: true,
         strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
     })
     .unwrap();
     assert!(!lint_res.clean);
@@ -1208,6 +1221,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::RenameLayer {
                 from: "WALLS".to_string(),
@@ -1300,6 +1314,7 @@ fn layer_preservation_visibility_spatial_diff_lint_takeoff_and_png() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
         locale: None,
         strict: false,
     })
@@ -1607,9 +1622,10 @@ fn mcp_stdio_roundtrip_all_nine_tools_and_multimodal_png() {
     assert!(instr.contains("cad_verify"));
     assert!(instr.contains("cad_extract_pdf_ref"));
 
-    // tools/list returns all 15 tools
+    // tools/list returns all 16 tools
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
+    assert!(tools.iter().any(|t| t["name"] == "cad_export_geojson"));
 
     // cad_inspect #2 hits LRU cache
     let insp2: Value =
@@ -1689,6 +1705,7 @@ fn styling_sha256_and_include_geometry_roundtrip() {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         CadOp::AddPolyline {
             layer: Some("DIVISA".to_string()),
@@ -1796,6 +1813,7 @@ fn styling_sha256_and_include_geometry_roundtrip() {
             include_hidden: false,
             monochrome: false,
             style: None,
+            ctb: None,
             locale: None,
             strict: false,
         })
@@ -1831,6 +1849,7 @@ fn parcel_analysis_and_46_15_53_85_split_with_app_and_flip() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "APP".to_string(),
@@ -1841,6 +1860,7 @@ fn parcel_analysis_and_46_15_53_85_split_with_app_and_flip() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "RUA".to_string(),
@@ -1851,6 +1871,7 @@ fn parcel_analysis_and_46_15_53_85_split_with_app_and_flip() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddPolyline {
                 layer: Some("PERIMETRO".to_string()),
@@ -2007,6 +2028,7 @@ fn native_vector_pdf_plot_a3_20mm_and_a1_40mm_and_batch() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("LOTES".to_string()),
@@ -2059,6 +2081,8 @@ fn native_vector_pdf_plot_a3_20mm_and_a1_40mm_and_batch() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: Some("Projeto A3".to_string()),
         overwrite: false,
@@ -2096,6 +2120,8 @@ fn native_vector_pdf_plot_a3_20mm_and_a1_40mm_and_batch() {
         include_hidden: false,
         monochrome: true,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: Some("Projeto A1".to_string()),
         overwrite: false,
@@ -2231,6 +2257,7 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "PILAR".to_string(),
@@ -2241,6 +2268,7 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "TEXTO_AREAS".to_string(),
@@ -2251,6 +2279,7 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("PISO".to_string()),
@@ -2296,6 +2325,7 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
                 background_mask: true,
                 text_frame: true,
                 locale: None,
+                avoid_furniture: true,
             },
         ],
     })
@@ -2318,6 +2348,10 @@ fn add_area_label_measures_from_cad_and_require_layers_blocks_layer_0() {
         max_samples: 20,
         include_audit: false,
         strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
     })
     .unwrap();
     assert_eq!(
@@ -2345,6 +2379,7 @@ fn lint_detects_exploded_stroke_text_and_mismatched_area_labels() {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         CadOp::CreateLayer {
             name: "PISO".to_string(),
@@ -2355,6 +2390,7 @@ fn lint_detects_exploded_stroke_text_and_mismatched_area_labels() {
             frozen: false,
             locked: false,
             off: false,
+            plottable: None,
         },
         // 10x10 = 100 m2 polygon with an invented "999.00 m2" label inside
         CadOp::AddRect {
@@ -2425,6 +2461,10 @@ fn lint_detects_exploded_stroke_text_and_mismatched_area_labels() {
         max_samples: 20,
         include_audit: false,
         strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
     })
     .unwrap();
 
@@ -2469,6 +2509,7 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "VEGETACAO".to_string(),
@@ -2479,6 +2520,7 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("PISO".to_string()),
@@ -2528,6 +2570,7 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
         ],
     })
@@ -2556,6 +2599,8 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: Some("Projeto Arquitetonico".to_string()),
         overwrite: false,
@@ -2643,6 +2688,8 @@ fn plot_defaults_to_a0_respects_dwg_layout_and_renders_legend() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: false,
@@ -2682,6 +2729,7 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("ARQ-PISO".to_string()),
@@ -2715,6 +2763,7 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::ConfigureLayout {
                 layout_name: Some("Prancha A0".to_string()),
@@ -2809,6 +2858,8 @@ fn inspect_exposes_standards_and_configure_layout_creates_abnt_a0_sheet_with_vie
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: false,
@@ -2979,6 +3030,7 @@ fn verify_gate_catches_violations_and_passes_clean_abnt_project() {
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::ConfigureLayout {
                 layout_name: Some("Layout1".to_string()),
@@ -3034,6 +3086,8 @@ fn verify_gate_catches_violations_and_passes_clean_abnt_project() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: false,
@@ -3145,6 +3199,8 @@ fn pdf_ref_extracts_texts_vectors_and_classifies_semantic_layers() {
         include_hidden: false,
         monochrome: false,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: false,
@@ -3194,6 +3250,7 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "ARQ-COTA".to_string(),
@@ -3204,6 +3261,7 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("ARQ-PISO".to_string()),
@@ -3237,6 +3295,7 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddDimension {
                 layer: Some("ARQ-COTA".to_string()),
@@ -3366,6 +3425,7 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
         include_hidden: false,
         monochrome: true,
         style: None,
+        ctb: None,
         locale: None,
         strict: false,
     })
@@ -3398,6 +3458,8 @@ fn configure_layout_clears_layer_zero_and_renders_monochrome_multiline_mtext_and
         include_hidden: false,
         monochrome: true,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: true,
@@ -3458,6 +3520,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "ARQ-VEGETACAO".to_string(),
@@ -3468,6 +3531,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "ARQ-PISO-HACH".to_string(),
@@ -3478,6 +3542,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "ARQ-VEGETACAO-HACH".to_string(),
@@ -3488,6 +3553,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::CreateLayer {
                 name: "ARQ-PROJECAO".to_string(),
@@ -3498,6 +3564,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("ARQ-PISO".to_string()),
@@ -3736,6 +3803,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddAreaLabel {
                 target_handle: None,
@@ -3762,6 +3830,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddAreaLabel {
                 target_handle: None,
@@ -3788,6 +3857,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddAreaLabel {
                 target_handle: None,
@@ -3809,6 +3879,7 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddDimension {
                 layer: Some("ARQ-COTA".to_string()),
@@ -3920,6 +3991,8 @@ fn nbr_6492_architectural_floor_plan_with_walls_openings_hatches_and_auto_a2_she
         include_hidden: false,
         monochrome: true,
         style: None,
+        ctb: None,
+        all_layouts: false,
         locale: None,
         title: None,
         overwrite: true,
@@ -4032,6 +4105,7 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
                 frozen: false,
                 locked: false,
                 off: false,
+                plottable: None,
             },
             CadOp::AddRect {
                 layer: Some("ARQ-PISO".to_string()),
@@ -4126,6 +4200,9 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
                 item: "sofa_3".to_string(),
                 position: PointInput::P2([2.20, 2.80]),
                 angle_deg: 0.0,
+                facing: None,
+                against_wall: None,
+                anchor: None,
                 width: None,
                 depth: None,
                 flip_x: false,
@@ -4137,6 +4214,9 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
                 item: "toilet".to_string(),
                 position: PointInput::P2([5.20, 3.80]),
                 angle_deg: 0.0,
+                facing: None,
+                against_wall: None,
+                anchor: None,
                 width: None,
                 depth: None,
                 flip_x: false,
@@ -4198,6 +4278,7 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
                 background_mask: true,
                 text_frame: false,
                 locale: None,
+                avoid_furniture: true,
             },
             CadOp::AddDimension {
                 layer: Some("ARQ-COTA".to_string()),
@@ -4277,6 +4358,7 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
         include_hidden: false,
         monochrome: false,
         style: Some("architectural".to_string()),
+        ctb: None,
         locale: Some("en-CA".to_string()),
         strict: false,
     })
@@ -4327,6 +4409,8 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
         include_hidden: false,
         monochrome: false,
         style: Some("architectural".to_string()),
+        ctb: None,
+        all_layouts: false,
         locale: Some("en-CA".to_string()),
         title: None,
         overwrite: true,
@@ -4354,4 +4438,1386 @@ fn en_ca_canadian_architectural_plan_with_furniture_sliding_door_and_compact_she
     })
     .unwrap();
     assert!(ver.passed, "failed checks: {:?}", ver.failed_checks);
+}
+
+#[test]
+fn cad_control_codes_expanded_in_query_preview_and_plot() {
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("codes.dxf");
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        version: Some("R2013".to_string()),
+        units: Some("m".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "TEXTO".to_string(),
+                color: Some(ColorInput::Name("white".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::AddText {
+                layer: Some("TEXTO".to_string()),
+                color: None,
+                space: None,
+                position: PointInput::P2([1.0, 2.0]),
+                value: "%%c150mm 45%%d %%p0.5".to_string(),
+                height: 0.4,
+                rotation_deg: 0.0,
+            },
+        ],
+    })
+    .unwrap();
+
+    let q = query::run(&query::QueryRequest {
+        path: dxf_path.clone(),
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        expand_blocks: false,
+        include_geometry: false,
+        target_unit: None,
+        limit: 20,
+        strict: false,
+    })
+    .unwrap();
+    assert_eq!(
+        q.items[0].text.as_deref(),
+        Some("Ø150mm 45° ±0.5")
+    );
+
+    let prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    assert!(prev.svg.unwrap().contains("Ø150mm 45° ±0.5"));
+
+    let pdf_path = dir.path().join("codes.pdf");
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path,
+        output: pdf_path.clone(),
+        png_output: None,
+        paper: "A4".to_string(),
+        orientation: "landscape".to_string(),
+        margin_mm: Some(15.0),
+        margins_mm: None,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: false,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        all_layouts: false,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+    assert!(plotted.bytes_written > 200);
+    assert!(pdf_path.exists());
+}
+
+#[test]
+fn ctb_presets_and_compressed_pia_file_in_plot_and_preview() {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("ctb_test.dxf");
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        version: Some("R2013".to_string()),
+        units: Some("m".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "VERMELHO".to_string(),
+                color: Some(ColorInput::Index(1)),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::AddLine {
+                layer: Some("VERMELHO".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                start: PointInput::P2([0.0, 0.0]),
+                end: PointInput::P2([10.0, 0.0]),
+            },
+        ],
+    })
+    .unwrap();
+
+    // Create a compressed PIA .ctb mapping ACI 1 to custom hex #123456
+    let pia_text = format!(
+        "description=\"Custom\"\naci_table_available=TRUE\ncustom_lineweight_table{{\n 0=0.00\n 1=0.50\n}}\naci_table{{\n 0=\"Color_1\"\n}}\nplot_style{{\n 0{{\n  name=\"Color_1\"\n  color={}\n  screening=100\n  lineweight=1\n }}\n}}\n",
+        0xC212_3456u32 as i32
+    );
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(pia_text.as_bytes()).unwrap();
+    let mut pia_bytes = b"PIAFILEVERSION_2.0,CTBVER1,compress\r\npmzlibcodec\x00\x00".to_vec();
+    pia_bytes.extend_from_slice(&enc.finish().unwrap());
+    let ctb_path = dir.path().join("office.ctb");
+    fs::write(&ctb_path, pia_bytes).unwrap();
+
+    let prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: Some(ctb_path.display().to_string()),
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    let svg = prev.svg.unwrap();
+    assert!(svg.contains("#123456"), "expected custom CTB color #123456 in SVG: {svg}");
+
+    let pdf_out = dir.path().join("ctb_mono.pdf");
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path,
+        output: pdf_out,
+        png_output: None,
+        paper: "A4".to_string(),
+        orientation: "landscape".to_string(),
+        margin_mm: Some(15.0),
+        margins_mm: None,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: true,
+        show_labels: true,
+        show_legend: true,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: Some("monochrome".to_string()),
+        all_layouts: false,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+    assert_eq!(plotted.legend[0].color_hex, "#000000");
+}
+
+#[test]
+fn viewport_off_frozen_layers_polygonal_clip_and_twist_angle() {
+    use acadrust::entities::{LwPolyline, LwVertex, Text, Viewport, ViewportStatusFlags};
+    use acadrust::objects::ObjectType;
+    use acadrust::tables::Layer;
+    use acadrust::types::{Color, Vector3};
+    use acadrust::EntityType;
+
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("vp_fidelity.dxf");
+
+    let mut doc = CadDocument::new();
+    doc.version = acadrust::DxfVersion::AC1027;
+    let mut layer_keep = Layer::new("KEEP");
+    layer_keep.color = Color::Index(3);
+    doc.layers.add(layer_keep).ok();
+    let mut layer_freeze = Layer::new("FREEZE_ME");
+    layer_freeze.color = Color::Index(1);
+    doc.layers.add(layer_freeze).ok();
+    let mut layer_vp = Layer::new("VIEWPORTS");
+    layer_vp.color = Color::Index(7);
+    doc.layers.add(layer_vp).ok();
+    doc.assign_table_entry_handles();
+
+    let freeze_handle = doc.layers.get("FREEZE_ME").unwrap().handle;
+
+    let mut t_keep = Text::with_value("KEEP_TXT", Vector3::new(10.0, 10.0, 0.0));
+    t_keep.height = 2.0;
+    t_keep.common.layer = "KEEP".to_string();
+    doc.add_entity(EntityType::Text(t_keep)).unwrap();
+
+    let mut t_freeze = Text::with_value("FROZEN_TXT", Vector3::new(12.0, 12.0, 0.0));
+    t_freeze.height = 2.0;
+    t_freeze.common.layer = "FREEZE_ME".to_string();
+    doc.add_entity(EntityType::Text(t_freeze)).unwrap();
+
+    let mut t_off = Text::with_value("OFF_TXT", Vector3::new(50.0, 50.0, 0.0));
+    t_off.height = 2.0;
+    t_off.common.layer = "KEEP".to_string();
+    doc.add_entity(EntityType::Text(t_off)).unwrap();
+
+    // Non-rectangular polygonal boundary in Paper Space
+    let mut clip_poly = LwPolyline::new();
+    clip_poly.common.layer = "VIEWPORTS".to_string();
+    clip_poly.is_closed = true;
+    clip_poly.vertices = vec![
+        LwVertex::from_coords(10.0, 10.0),
+        LwVertex::from_coords(180.0, 10.0),
+        LwVertex::from_coords(180.0, 140.0),
+        LwVertex::from_coords(90.0, 170.0),
+        LwVertex::from_coords(10.0, 140.0),
+    ];
+    let clip_h = doc
+        .add_paper_space_entity(EntityType::LwPolyline(clip_poly))
+        .unwrap();
+
+    let mut vp_on = Viewport::new();
+    vp_on.common.layer = "VIEWPORTS".to_string();
+    vp_on.id = 2;
+    vp_on.center = Vector3::new(95.0, 90.0, 0.0);
+    vp_on.width = 170.0;
+    vp_on.height = 160.0;
+    vp_on.view_center = Vector3::new(10.0, 10.0, 0.0);
+    vp_on.view_height = 40.0;
+    vp_on.twist_angle = 0.25;
+    vp_on.frozen_layers = vec![freeze_handle];
+    vp_on.status = ViewportStatusFlags::default_on();
+    vp_on.status.non_rectangular_clipping = true;
+    vp_on.clip_boundary_handle = clip_h;
+    doc.add_paper_space_entity(EntityType::Viewport(Box::new(vp_on)))
+        .unwrap();
+
+    // Turned-off viewport looking at (50,50)
+    let mut vp_off = Viewport::new();
+    vp_off.common.layer = "VIEWPORTS".to_string();
+    vp_off.id = 3;
+    vp_off.center = Vector3::new(220.0, 90.0, 0.0);
+    vp_off.width = 50.0;
+    vp_off.height = 50.0;
+    vp_off.view_center = Vector3::new(50.0, 50.0, 0.0);
+    vp_off.view_height = 10.0;
+    vp_off.status.is_on = false;
+    vp_off.status.is_off = true;
+    doc.add_paper_space_entity(EntityType::Viewport(Box::new(vp_off)))
+        .unwrap();
+
+    if !doc
+        .objects
+        .values()
+        .any(|o| matches!(o, ObjectType::Layout(l) if !l.name.eq_ignore_ascii_case("Model")))
+    {
+        doc.add_layout("Layout1").ok();
+    }
+
+    DxfWriter::new(&doc)
+        .with_version(doc.version)
+        .write_to_file(&dxf_path)
+        .unwrap();
+
+    let prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Paper,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    let svg = prev.svg.unwrap();
+    assert_eq!(svg.matches("<clipPath").count(), 1, "only active viewport should emit clipPath");
+    assert!(svg.contains("KEEP_TXT"), "KEEP_TXT should render");
+    assert!(!svg.contains("FROZEN_TXT"), "FROZEN_TXT must be filtered by vp frozen_layers");
+    assert!(
+        svg.contains(r#"<clipPath id="vp-clip-1"><polygon points="#),
+        "polygonal clip boundary expected"
+    );
+
+    let pdf_vp = dir.path().join("vp_fidelity.pdf");
+    let plotted_vp = plot::run(&plot::PlotRequest {
+        path: dxf_path,
+        output: pdf_vp.clone(),
+        png_output: None,
+        paper: "A4".to_string(),
+        orientation: "landscape".to_string(),
+        margin_mm: Some(15.0),
+        margins_mm: None,
+        space: SpaceSelector::Paper,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: true,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        all_layouts: false,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+    assert!(plotted_vp.entities_rendered >= 1);
+    assert!(pdf_vp.exists());
+
+    // Dedicated DXF with only an off viewport -> model entities must not render
+    let off_dxf = dir.path().join("vp_off_only.dxf");
+    let mut doc_off = CadDocument::new();
+    doc_off.version = acadrust::DxfVersion::AC1027;
+    let mut t_only = Text::with_value("KEEP_TXT", Vector3::new(10.0, 10.0, 0.0));
+    t_only.height = 2.0;
+    doc_off.add_entity(EntityType::Text(t_only)).unwrap();
+    let mut vp_only_off = Viewport::new();
+    vp_only_off.id = 2;
+    vp_only_off.center = Vector3::new(50.0, 50.0, 0.0);
+    vp_only_off.width = 80.0;
+    vp_only_off.height = 80.0;
+    vp_only_off.view_center = Vector3::new(10.0, 10.0, 0.0);
+    vp_only_off.view_height = 20.0;
+    vp_only_off.status.is_on = false;
+    vp_only_off.status.is_off = true;
+    doc_off
+        .add_paper_space_entity(EntityType::Viewport(Box::new(vp_only_off)))
+        .unwrap();
+    doc_off.add_layout("Layout1").ok();
+    DxfWriter::new(&doc_off)
+        .with_version(doc_off.version)
+        .write_to_file(&off_dxf)
+        .unwrap();
+    let prev_off = preview::run(&preview::PreviewRequest {
+        path: off_dxf,
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Paper,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    assert!(!prev_off.svg.unwrap().contains("KEEP_TXT"));
+}
+
+#[test]
+fn wipeout_and_explicit_hatch_pattern_lines_render_in_pdf_and_svg() {
+    use acadrust::entities::{
+        BoundaryEdge, BoundaryPath, Hatch, HatchPattern, HatchPatternLine, HatchPatternType,
+        PolylineEdge, Wipeout,
+    };
+    use acadrust::tables::Layer;
+    use acadrust::types::{Color, Vector2, Vector3};
+    use acadrust::EntityType;
+
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("wipeout_hatch.dxf");
+
+    let mut doc = CadDocument::new();
+    doc.version = acadrust::DxfVersion::AC1027;
+    let mut layer = Layer::new("DETALHE");
+    layer.color = Color::Index(5);
+    doc.layers.add(layer).ok();
+    doc.assign_table_entry_handles();
+
+    let mut wipe = Wipeout::rectangular(Vector3::new(1.0, 1.0, 0.0), 4.0, 4.0);
+    wipe.common.layer = "DETALHE".to_string();
+    doc.add_entity(EntityType::Wipeout(wipe)).unwrap();
+
+    let mut hatch = Hatch::new();
+    hatch.common.layer = "DETALHE".to_string();
+    hatch.is_solid = false;
+    hatch.is_double = true;
+    hatch.pattern_type = HatchPatternType::Predefined;
+    let mut pat = HatchPattern::new("CUSTOM_DASH");
+    pat.add_line(HatchPatternLine {
+        angle: 0.0,
+        base_point: Vector2::new(0.0, 0.0),
+        offset: Vector2::new(0.0, 1.0),
+        dash_lengths: vec![1.5, -0.5],
+    });
+    hatch.pattern = pat;
+    let mut bp = BoundaryPath::new();
+    bp.add_edge(BoundaryEdge::Polyline(PolylineEdge {
+        vertices: vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(10.0, 0.0, 0.0),
+            Vector3::new(10.0, 10.0, 0.0),
+            Vector3::new(0.0, 10.0, 0.0),
+        ],
+        is_closed: true,
+    }));
+    hatch.add_path(bp);
+    doc.add_entity(EntityType::Hatch(Box::new(hatch))).unwrap();
+
+    DxfWriter::new(&doc)
+        .with_version(doc.version)
+        .write_to_file(&dxf_path)
+        .unwrap();
+
+    let prev = preview::run(&preview::PreviewRequest {
+        path: dxf_path.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    let svg = prev.svg.unwrap();
+    assert!(svg.contains(r##"fill="#ffffff""##), "wipeout mask polygon missing in SVG");
+    assert!(svg.contains("<path d=\"M"), "hatch pattern lines missing in SVG");
+    assert!(
+        svg.matches(" L").count() >= 20,
+        "expected dashed hatch pattern segments in SVG, got:\n{svg}"
+    );
+
+    let pdf_path = dir.path().join("wipeout_hatch.pdf");
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path,
+        output: pdf_path.clone(),
+        png_output: None,
+        paper: "A4".to_string(),
+        orientation: "landscape".to_string(),
+        margin_mm: Some(15.0),
+        margins_mm: None,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: true,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        all_layouts: false,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+    assert!(plotted.entities_rendered >= 2);
+    assert!(pdf_path.exists());
+}
+
+#[test]
+fn plot_all_layouts_generates_multipage_pdf() {
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("multipage.dxf");
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        version: Some("R2013".to_string()),
+        units: Some("m".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "PAREDES".to_string(),
+                color: Some(ColorInput::Name("white".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::AddRect {
+                layer: Some("PAREDES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                origin: PointInput::P2([0.0, 0.0]),
+                width: 12.0,
+                height: 8.0,
+                rotation_deg: 0.0,
+            },
+            serde_json::from_value(json!({
+                "op": "configure_layout",
+                "layout_name": "Prancha 01",
+                "paper": "A3",
+                "orientation": "landscape",
+                "scale": "1:50",
+                "project": "Edificio Teste",
+                "title": "Planta 01",
+                "sheet": "01/02"
+            })).unwrap(),
+            serde_json::from_value(json!({
+                "op": "configure_layout",
+                "layout_name": "Prancha 02",
+                "paper": "A4",
+                "orientation": "portrait",
+                "scale": "1:100",
+                "project": "Edificio Teste",
+                "title": "Planta 02",
+                "sheet": "02/02"
+            })).unwrap(),
+        ],
+    })
+    .unwrap();
+
+    let pdf_path = dir.path().join("all_sheets.pdf");
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf_path,
+        output: pdf_path.clone(),
+        png_output: None,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: true,
+        show_labels: true,
+        show_legend: false,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        all_layouts: true,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+
+    assert_eq!(plotted.pages_count, 2);
+    assert_eq!(plotted.pages.len(), 2);
+    let pdf_raw = fs::read(&pdf_path).unwrap();
+    let pdf_str = String::from_utf8_lossy(&pdf_raw);
+    assert!(pdf_str.contains("/Count 2"), "expected multi-page PDF /Count 2");
+}
+
+#[test]
+fn geojson_export_and_convert_produce_valid_rfc7946() {
+    let dir = tempdir().unwrap();
+    let dxf_path = dir.path().join("parcel_geo.dxf");
+    generate::run(&generate::GenerateRequest {
+        output: dxf_path.clone(),
+        version: Some("R2013".to_string()),
+        units: Some("m".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "LOTES".to_string(),
+                color: Some(ColorInput::Name("green".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::CreateLayer {
+                name: "HACHURA".to_string(),
+                color: Some(ColorInput::Name("cyan".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::CreateLayer {
+                name: "TEXTO".to_string(),
+                color: Some(ColorInput::Name("white".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::AddPolyline {
+                layer: Some("LOTES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([0.0, 0.0]),
+                    PolyPointInput::P2([20.0, 0.0]),
+                    PolyPointInput::P2([20.0, 10.0]),
+                    PolyPointInput::P2([0.0, 10.0]),
+                ],
+                closed: true,
+            },
+            CadOp::AddHatch {
+                layer: Some("HACHURA".to_string()),
+                color: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([1.0, 1.0]),
+                    PolyPointInput::P2([9.0, 1.0]),
+                    PolyPointInput::P2([9.0, 9.0]),
+                    PolyPointInput::P2([1.0, 9.0]),
+                ],
+                holes: vec![vec![
+                    PolyPointInput::P2([3.0, 3.0]),
+                    PolyPointInput::P2([6.0, 3.0]),
+                    PolyPointInput::P2([6.0, 6.0]),
+                    PolyPointInput::P2([3.0, 6.0]),
+                ]],
+                pattern: Some("SOLID".to_string()),
+                scale: 1.0,
+                angle_deg: 0.0,
+            },
+            CadOp::AddText {
+                layer: Some("TEXTO".to_string()),
+                color: None,
+                space: None,
+                position: PointInput::P2([10.0, 5.0]),
+                value: "LOTE 01 %%c100".to_string(),
+                height: 0.5,
+                rotation_deg: 0.0,
+            },
+        ],
+    })
+    .unwrap();
+
+    let geo_out = dir.path().join("out.geojson");
+    let resp = geojson::run(&geojson::GeoJsonRequest {
+        path: dxf_path.clone(),
+        output: Some(geo_out.clone()),
+        overwrite: false,
+        inline: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        include_hidden: false,
+        expand_blocks: true,
+        include_text: true,
+        curve_segments: 32,
+        strict: false,
+    })
+    .unwrap();
+
+    assert_eq!(resp.feature_count, 3);
+    assert!(geo_out.exists());
+    let fc = resp.geojson.unwrap();
+    assert_eq!(fc["type"], "FeatureCollection");
+    assert_eq!(fc["bbox"], json!([0.0, 0.0, 20.0, 10.0]));
+    let features = fc["features"].as_array().unwrap();
+    let hatch_feat = features
+        .iter()
+        .find(|f| f["properties"]["entity_type"] == "HATCH")
+        .unwrap();
+    assert_eq!(hatch_feat["geometry"]["type"], "Polygon");
+    assert_eq!(
+        hatch_feat["geometry"]["coordinates"].as_array().unwrap().len(),
+        2,
+        "hatch Polygon should include outer ring + 1 hole"
+    );
+    let txt_feat = features
+        .iter()
+        .find(|f| f["properties"]["entity_type"] == "TEXT")
+        .unwrap();
+    assert_eq!(txt_feat["properties"]["text"], "LOTE 01 Ø100");
+
+    let conv_out = dir.path().join("conv.geojson");
+    let conv = convert::run(&convert::ConvertRequest {
+        input: dxf_path,
+        output: conv_out.clone(),
+        version: None,
+        binary_dxf: false,
+        overwrite: false,
+        strict: false,
+        recover: false,
+    })
+    .unwrap();
+    assert_eq!(conv.target_format, "geojson");
+    assert_eq!(conv.target_version, "RFC7946");
+    assert_eq!(conv.entities, 3);
+    assert!(conv_out.exists());
+}
+
+#[test]
+fn lint_fix_repairs_polylines_duplicates_zero_length_and_purges() {
+    let dir = tempdir().unwrap();
+    let bad_dxf = dir.path().join("broken.dxf");
+    let fixed_dxf = dir.path().join("fixed.dxf");
+
+    generate::run(&generate::GenerateRequest {
+        output: bad_dxf.clone(),
+        version: Some("R2013".to_string()),
+        units: Some("m".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: false,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "PAREDES".to_string(),
+                color: Some(ColorInput::Name("white".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::CreateLayer {
+                name: "UNUSED_LAYER".to_string(),
+                color: Some(ColorInput::Name("red".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::AddPolyline {
+                layer: Some("PAREDES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([0.0, 0.0]),
+                    PolyPointInput::P2([10.0, 0.0]),
+                    PolyPointInput::P2([10.0, 10.0]),
+                    PolyPointInput::P2([0.0, 0.05]),
+                ],
+                closed: false,
+            },
+            CadOp::AddLine {
+                layer: Some("PAREDES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                start: PointInput::P2([20.0, 0.0]),
+                end: PointInput::P2([30.0, 0.0]),
+            },
+            CadOp::AddLine {
+                layer: Some("PAREDES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                start: PointInput::P2([30.0, 0.0]),
+                end: PointInput::P2([20.0, 0.0]),
+            },
+            CadOp::AddLine {
+                layer: Some("PAREDES".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                start: PointInput::P2([40.0, 40.0]),
+                end: PointInput::P2([40.0, 40.0]),
+            },
+        ],
+    })
+    .unwrap();
+
+    let res = lint::run(&lint::LintRequest {
+        path: bad_dxf.clone(),
+        space: SpaceSelector::Model,
+        gap_tolerance: 5.0,
+        dup_tolerance: 1e-3,
+        max_samples: 20,
+        include_audit: false,
+        strict: false,
+        fix: true,
+        output: Some(fixed_dxf.clone()),
+        overwrite: false,
+        fix_purge: true,
+    })
+    .unwrap();
+
+    let rep = res.repair.expect("repair summary expected");
+    assert_eq!(rep.closed_polylines, 1);
+    assert_eq!(rep.removed_zero_length, 1);
+    assert_eq!(rep.removed_duplicate_lines, 1);
+    assert!(rep.purged_layers >= 1);
+    assert!(rep.issues_after < rep.issues_before);
+    assert!(res.clean);
+    assert!(fixed_dxf.exists());
+
+    let orig_lint = lint::run(&lint::LintRequest {
+        path: bad_dxf,
+        space: SpaceSelector::Model,
+        gap_tolerance: 5.0,
+        dup_tolerance: 1e-3,
+        max_samples: 20,
+        include_audit: false,
+        strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
+    })
+    .unwrap();
+    assert!(!orig_lint.clean);
+}
+
+#[test]
+fn furniture_facing_and_flush_corner_anchor() {
+    let dir = tempfile::tempdir().unwrap();
+    let dxf = dir.path().join("furniture_anchors.dxf");
+
+    generate::run(&generate::GenerateRequest {
+        output: dxf.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::AddFurniture {
+                item: "sofa_3".to_string(),
+                position: PointInput::P2([3.0, 0.075]),
+                angle_deg: 0.0,
+                facing: None,
+                against_wall: Some("south".to_string()),
+                anchor: Some("bottom_center".to_string()),
+                width: None,
+                depth: None,
+                flip_x: false,
+                label: None,
+                layer: Some("ARQ-SOFA".to_string()),
+                space: None,
+            },
+            CadOp::AddFurniture {
+                item: "wardrobe".to_string(),
+                position: PointInput::P2([0.075, 4.00]),
+                angle_deg: 0.0,
+                facing: None,
+                against_wall: Some("west".to_string()),
+                anchor: Some("top_left".to_string()),
+                width: Some(1.80),
+                depth: Some(0.60),
+                flip_x: false,
+                label: None,
+                layer: Some("ARQ-ARMARIO".to_string()),
+                space: None,
+            },
+            CadOp::AddFurniture {
+                item: "bed_double".to_string(),
+                position: PointInput::P2([4.0, 4.0]),
+                angle_deg: 0.0,
+                facing: None,
+                against_wall: Some("north".to_string()),
+                anchor: Some("top_right".to_string()),
+                width: None,
+                depth: None,
+                flip_x: false,
+                label: None,
+                layer: Some("ARQ-CAMA".to_string()),
+                space: None,
+            },
+        ],
+    })
+    .unwrap();
+
+    let doc = DxfReader::from_file(&dxf).unwrap().read().unwrap();
+    let layer_bbox = |target: &str| {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for e in doc.model_space_entities() {
+            if e.common().layer == target {
+                if let Some(b) = cadx::cad::geometry::entity_bounds(&doc, e) {
+                    min_x = min_x.min(b.min[0]);
+                    min_y = min_y.min(b.min[1]);
+                    max_x = max_x.max(b.max[0]);
+                    max_y = max_y.max(b.max[1]);
+                }
+            }
+        }
+        (min_x, min_y, max_x, max_y)
+    };
+
+    let (_, sofa_min_y, _, sofa_max_y) = layer_bbox("ARQ-SOFA");
+    assert!(
+        (sofa_min_y - 0.075).abs() < 2e-3,
+        "sofa_3 should sit flush on south wall y=0.075, got min_y={sofa_min_y}"
+    );
+    assert!(sofa_max_y > 0.70);
+
+    let (wr_min_x, wr_min_y, wr_max_x, wr_max_y) = layer_bbox("ARQ-ARMARIO");
+    assert!((wr_min_x - 0.075).abs() < 1e-4, "wardrobe min_x={wr_min_x}");
+    assert!((wr_max_x - 0.675).abs() < 1e-4, "wardrobe max_x={wr_max_x}");
+    assert!((wr_min_y - 2.20).abs() < 1e-4, "wardrobe min_y={wr_min_y}");
+    assert!((wr_max_y - 4.00).abs() < 1e-4, "wardrobe max_y={wr_max_y}");
+
+    let (_, _, bed_max_x, bed_max_y) = layer_bbox("ARQ-CAMA");
+    assert!(
+        (bed_max_x - 4.0).abs() < 2e-3 && (bed_max_y - 4.0).abs() < 2e-3,
+        "bed_double should sit flush at [4.0, 4.0], got max=({bed_max_x}, {bed_max_y})"
+    );
+}
+
+#[test]
+fn area_label_avoids_furniture_and_lint_catches_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean_dxf = dir.path().join("room_clean.dxf");
+    let bad_dxf = dir.path().join("room_overlap.dxf");
+
+    let base_ops = vec![
+        CadOp::SetLocale {
+            locale: "pt-BR".to_string(),
+        },
+        CadOp::CreateLayer {
+            name: "ARQ-PISO".to_string(),
+            color: None,
+            line_weight: None,
+            line_type: None,
+            transparency: None,
+            frozen: false,
+            locked: false,
+            off: false,
+            plottable: None,
+        },
+        CadOp::AddPolyline {
+            layer: Some("ARQ-PISO".to_string()),
+            color: None,
+            line_weight: None,
+            line_type: None,
+            transparency: None,
+            space: None,
+            points: vec![
+                PolyPointInput::P2([0.0, 0.0]),
+                PolyPointInput::P2([4.0, 0.0]),
+                PolyPointInput::P2([4.0, 3.0]),
+                PolyPointInput::P2([0.0, 3.0]),
+            ],
+            closed: true,
+        },
+        CadOp::AddFurniture {
+            item: "bed_double".to_string(),
+            position: PointInput::P2([2.0, 1.5]),
+            angle_deg: 0.0,
+            facing: Some("south".to_string()),
+            against_wall: None,
+            anchor: Some("center".to_string()),
+            width: None,
+            depth: None,
+            flip_x: false,
+            label: None,
+            layer: None,
+            space: None,
+        },
+        CadOp::AddAreaLabel {
+            target_handle: None,
+            target_layer: Some("ARQ-PISO".to_string()),
+            points: None,
+            exclude_layers: vec![],
+            exclude_handles: vec![],
+            prefix: Some("QUARTO".to_string()),
+            unit: Some("m".to_string()),
+            decimals: Some(2),
+            include_perimeter: false,
+            position: None,
+            layer: Some("ARQ-TEXTO".to_string()),
+            color: None,
+            space: None,
+            height: 0.16,
+            rotation_deg: 0.0,
+            attachment: Some("middle_center".to_string()),
+            background_mask: false,
+            text_frame: false,
+            locale: None,
+            avoid_furniture: true,
+        },
+    ];
+
+    generate::run(&generate::GenerateRequest {
+        output: clean_dxf.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: base_ops.clone(),
+    })
+    .unwrap();
+
+    let doc = DxfReader::from_file(&clean_dxf).unwrap().read().unwrap();
+    let label_ent = doc
+        .model_space_entities()
+        .find(|e| e.common().layer == "ARQ-TEXTO")
+        .expect("area label MText expected");
+    let label_txt = cadx::cad::geometry::entity_plain_text(label_ent).unwrap_or_default();
+    assert!(
+        label_txt.contains("12,00 m²"),
+        "furniture must not reduce measured room net area, got '{label_txt}'"
+    );
+
+    let clean_lint = lint::run(&lint::LintRequest {
+        path: clean_dxf,
+        space: SpaceSelector::Model,
+        gap_tolerance: 5.0,
+        dup_tolerance: 1e-3,
+        max_samples: 20,
+        include_audit: false,
+        strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
+    })
+    .unwrap();
+    let tof_clean = clean_lint
+        .checks
+        .iter()
+        .find(|c| c.rule == "text_overlaps_furniture")
+        .map(|c| c.count)
+        .unwrap_or(0);
+    assert_eq!(tof_clean, 0, "auto-placed area label should not overlap furniture");
+
+    let mut bad_ops = base_ops;
+    bad_ops.push(CadOp::AddText {
+        layer: Some("ARQ-TEXTO".to_string()),
+        color: None,
+        space: None,
+        position: PointInput::P2([1.8, 1.4]),
+        value: "TEXTO EM CIMA DA CAMA".to_string(),
+        height: 0.20,
+        rotation_deg: 0.0,
+    });
+    generate::run(&generate::GenerateRequest {
+        output: bad_dxf.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: bad_ops,
+    })
+    .unwrap();
+
+    let ver_bad = verify::run(&verify::VerifyRequest {
+        path: bad_dxf,
+        space: SpaceSelector::All,
+        paper: "auto".to_string(),
+        orientation: "auto".to_string(),
+        margin_mm: None,
+        margins_mm: None,
+        pdf_path: None,
+        gap_tolerance: 5.0,
+        include_audit: false,
+        strict: false,
+    })
+    .unwrap();
+    assert!(!ver_bad.passed);
+    assert!(ver_bad.failed_checks.contains(&"text_overlaps_furniture"));
+}
+
+#[test]
+fn non_plottable_area_helper_layer_measured_but_not_plotted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dxf = dir.path().join("noplot_area.dxf");
+    let pdf = dir.path().join("noplot_area.pdf");
+
+    generate::run(&generate::GenerateRequest {
+        output: dxf.clone(),
+        units: Some("m".to_string()),
+        version: Some("R2018".to_string()),
+        binary_dxf: false,
+        overwrite: true,
+        require_layers: true,
+        ops: vec![
+            CadOp::CreateLayer {
+                name: "ARQ-AREA".to_string(),
+                color: Some(ColorInput::Name("magenta".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: None,
+            },
+            CadOp::CreateLayer {
+                name: "CUSTOM-NOPLOT".to_string(),
+                color: Some(ColorInput::Name("cyan".to_string())),
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                frozen: false,
+                locked: false,
+                off: false,
+                plottable: Some(false),
+            },
+            CadOp::AddPolyline {
+                layer: Some("ARQ-PAREDE".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([0.0, 0.0]),
+                    PolyPointInput::P2([5.0, 0.0]),
+                    PolyPointInput::P2([5.0, 4.0]),
+                    PolyPointInput::P2([0.0, 4.0]),
+                ],
+                closed: true,
+            },
+            CadOp::AddPolyline {
+                layer: Some("ARQ-AREA".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([0.0, 0.0]),
+                    PolyPointInput::P2([5.0, 0.0]),
+                    PolyPointInput::P2([5.0, 4.0]),
+                    PolyPointInput::P2([0.0, 4.0]),
+                ],
+                closed: true,
+            },
+            CadOp::AddPolyline {
+                layer: Some("CUSTOM-NOPLOT".to_string()),
+                color: None,
+                line_weight: None,
+                line_type: None,
+                transparency: None,
+                space: None,
+                points: vec![
+                    PolyPointInput::P2([1.0, 1.0]),
+                    PolyPointInput::P2([2.0, 1.0]),
+                    PolyPointInput::P2([2.0, 2.0]),
+                    PolyPointInput::P2([1.0, 2.0]),
+                ],
+                closed: true,
+            },
+            CadOp::AddAreaLabel {
+                target_handle: None,
+                target_layer: Some("ARQ-AREA".to_string()),
+                points: None,
+                exclude_layers: vec![],
+                exclude_handles: vec![],
+                prefix: Some("SALA".to_string()),
+                unit: Some("m".to_string()),
+                decimals: Some(2),
+                include_perimeter: false,
+                position: None,
+                layer: Some("ARQ-TEXTO".to_string()),
+                color: None,
+                space: None,
+                height: 0.22,
+                rotation_deg: 0.0,
+                attachment: Some("middle_center".to_string()),
+                background_mask: false,
+                text_frame: false,
+                locale: None,
+                avoid_furniture: true,
+            },
+        ],
+    })
+    .unwrap();
+
+    let lint_res = lint::run(&lint::LintRequest {
+        path: dxf.clone(),
+        space: SpaceSelector::Model,
+        gap_tolerance: 5.0,
+        dup_tolerance: 1e-3,
+        max_samples: 20,
+        include_audit: false,
+        strict: false,
+        fix: false,
+        output: None,
+        overwrite: false,
+        fix_purge: true,
+    })
+    .unwrap();
+    assert_eq!(lint_res.verified_area_labels, 1);
+
+    let prev_hidden_out = preview::run(&preview::PreviewRequest {
+        path: dxf.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    assert_eq!(prev_hidden_out.entities_rendered, 2); // only ARQ-PAREDE polyline + ARQ-TEXTO MText
+
+    let prev_with_hidden = preview::run(&preview::PreviewRequest {
+        path: dxf.clone(),
+        output: None,
+        format: Some(PreviewFormat::Svg),
+        overwrite: false,
+        inline_svg: true,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        width: 800,
+        height: 600,
+        background: "#ffffff".to_string(),
+        show_grid: false,
+        show_labels: true,
+        include_hidden: true,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        locale: None,
+        strict: false,
+    })
+    .unwrap();
+    assert_eq!(prev_with_hidden.entities_rendered, 4);
+
+    let plotted = plot::run(&plot::PlotRequest {
+        path: dxf,
+        output: pdf,
+        png_output: None,
+        paper: "A4".to_string(),
+        orientation: "landscape".to_string(),
+        margin_mm: Some(10.0),
+        margins_mm: None,
+        space: SpaceSelector::Model,
+        filter: EntityFilter::default(),
+        region: None,
+        show_frame: true,
+        show_labels: true,
+        show_legend: true,
+        layer_descriptions: BTreeMap::new(),
+        include_hidden: false,
+        monochrome: false,
+        style: None,
+        ctb: None,
+        all_layouts: false,
+        locale: None,
+        title: None,
+        overwrite: true,
+        strict: false,
+        inline_png: false,
+        preview_width: 800,
+        preview_height: 600,
+    })
+    .unwrap();
+    assert_eq!(plotted.entities_rendered, 2);
 }

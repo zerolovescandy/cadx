@@ -1,7 +1,9 @@
 pub mod arch;
 pub mod block_library;
 pub mod cache;
+pub mod ctb;
 pub mod furniture;
+pub mod geojson;
 pub mod geometry;
 pub mod io;
 pub mod locale;
